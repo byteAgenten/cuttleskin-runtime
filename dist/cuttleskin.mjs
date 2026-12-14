@@ -27,14 +27,25 @@ const EASING_NAMES = [
 const VARIABLE_TYPES = [
 	"number",
 	"boolean",
-	"text"
+	"text",
+	"series",
+	"xy"
 ];
+const CHART_VARIABLE_TYPES = ["series", "xy"];
+/** Whether values of the type are lists of points for charts (`series`, `xy`). */
+function isChartVariableType(type) {
+	return type === "series" || type === "xy";
+}
 /** Reserved frame names generated from the variable domain. */
 /** Positions at the ends of a number variable's range; frames there follow range changes. */
 const RANGE_ENDS = {
 	min: "$min",
 	max: "$max"
 };
+/** Whether the variable feeds charts (`series`, `xy`) rather than transformations. */
+function isChartVariable(variable) {
+	return isChartVariableType(variable.type);
+}
 const TRANSFORMATION_TYPES = [
 	"translate",
 	"rotate",
@@ -47,6 +58,11 @@ const TRANSFORMATION_TYPES = [
 	"stroke-width",
 	"motion-path"
 ];
+const TRANSFORMATION_AXES = ["x", "y"];
+/** Whether a transformation of `type` can be restricted to one axis. */
+function hasAxis(type) {
+	return type === "translate" || type === "scale";
+}
 const ANCHOR_NAMES = [
 	"center",
 	"top-left",
@@ -58,6 +74,8 @@ const ANCHOR_NAMES = [
 	"bottom",
 	"bottom-right"
 ];
+/** Time zone value meaning: the one set by the application, else the one of the device. */
+const AUTO_TIME_ZONE = "auto";
 // config/frame-position.ts
 /** Whether the position is one of the ends `$min`/`$max` of a number variable's range. */
 function isRangeEnd(at) {
@@ -100,12 +118,99 @@ var IssueCollector = class {
 		return INVALID;
 	}
 };
-function joinPath(base, key) {
+function joinPath$1(base, key) {
 	if (typeof key === "number") return `${base}[${String(key)}]`;
 	return base ? `${base}.${key}` : key;
 }
+// config/series.ts
+/** Time as milliseconds since 1970: from a finite number or an ISO 8601 text; else `undefined`. */
+function parseTime(value) {
+	if (typeof value === "number") return Number.isFinite(value) ? value : void 0;
+	if (typeof value !== "string" || !value.trim()) return void 0;
+	const time = Date.parse(value);
+	return Number.isNaN(time) ? void 0 : time;
+}
+function isRecord$3(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+/**
+* Normalizes external series data: either a list of points `{ t, v }` or an object
+* `{ from?, to?, points }`. Times are ISO 8601 texts or milliseconds since 1970; `v` is a number
+* or `null` (a gap).
+*
+* - Points are sorted by time; for duplicate times the last value wins.
+* - Points without a valid time or with a value that is neither a number nor `null` are skipped.
+* - `from`/`to` that are invalid, or do not form a range with `from` before `to`, are ignored.
+*
+* Returns `null` if the input is neither a list nor an object with a `points` list.
+*/
+function normalizeSeries(input) {
+	let entries;
+	let range;
+	if (Array.isArray(input)) entries = input;
+	else if (isRecord$3(input) && Array.isArray(input.points)) {
+		entries = input.points;
+		range = input;
+	} else return null;
+	const byTime = /* @__PURE__ */ new Map();
+	for (const entry of entries) {
+		if (!isRecord$3(entry)) continue;
+		const t = parseTime(entry.t);
+		const v = entry.v;
+		if (t === void 0) continue;
+		if (v !== null && !(typeof v === "number" && Number.isFinite(v))) continue;
+		byTime.set(t, v);
+	}
+	const points = [...byTime].map(([t, v]) => ({
+		t,
+		v
+	})).sort((a, b) => a.t - b.t);
+	const from = parseTime(range?.from);
+	const to = parseTime(range?.to);
+	if (from !== void 0 && to !== void 0 && from >= to) return { points };
+	return {
+		...from === void 0 ? {} : { from },
+		...to === void 0 ? {} : { to },
+		points
+	};
+}
+/** Finite number, also from a numeric text; else `undefined`. */
+function parseX(value) {
+	if (typeof value === "number") return Number.isFinite(value) ? value : void 0;
+	if (typeof value !== "string" || !value.trim()) return void 0;
+	const number = Number(value);
+	return Number.isFinite(number) ? number : void 0;
+}
+/**
+* Normalizes external x/y data: either a list of points `{ x, v }` or an object `{ points }`.
+* `x` is a number (also as text), `v` a number or `null` (a gap).
+*
+* - Points are sorted by x; for duplicate x the last value wins.
+* - Points without a valid x or with a value that is neither a number nor `null` are skipped.
+*
+* Returns `null` if the input is neither a list nor an object with a `points` list.
+*/
+function normalizeXy(input) {
+	let entries;
+	if (Array.isArray(input)) entries = input;
+	else if (isRecord$3(input) && Array.isArray(input.points)) entries = input.points;
+	else return null;
+	const byX = /* @__PURE__ */ new Map();
+	for (const entry of entries) {
+		if (!isRecord$3(entry)) continue;
+		const x = parseX(entry.x);
+		const v = entry.v;
+		if (x === void 0) continue;
+		if (v !== null && !(typeof v === "number" && Number.isFinite(v))) continue;
+		byX.set(x, v);
+	}
+	return { points: [...byX].map(([x, v]) => ({
+		x,
+		v
+	})).sort((a, b) => a.x - b.x) };
+}
 // config/parse/primitives.ts
-function isRecord(value) {
+function isRecord$2(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function describe(value) {
@@ -114,7 +219,7 @@ function describe(value) {
 	return typeof value;
 }
 function record(value, path, issues) {
-	return isRecord(value) ? value : expectedType(issues, path, "object", value);
+	return isRecord$2(value) ? value : expectedType(issues, path, "object", value);
 }
 /** Records a value of the wrong type; `expected` is a type name like `object` or `number`. */
 function expectedType(issues, path, expected, value) {
@@ -150,8 +255,8 @@ function oneOf(allowed, value, path, issues) {
 function point(value, path, issues) {
 	const input = record(value, path, issues);
 	if (input === INVALID) return INVALID;
-	const x = finiteNumber(input.x, joinPath(path, "x"), issues);
-	const y = finiteNumber(input.y, joinPath(path, "y"), issues);
+	const x = finiteNumber(input.x, joinPath$1(path, "x"), issues);
+	const y = finiteNumber(input.y, joinPath$1(path, "y"), issues);
 	return x === INVALID || y === INVALID ? INVALID : {
 		x,
 		y
@@ -166,7 +271,7 @@ function list(value, path, issues, item) {
 	}
 	const result = [];
 	value.forEach((entry, index) => {
-		const parsed = item(entry, joinPath(path, index));
+		const parsed = item(entry, joinPath$1(path, index));
 		if (parsed !== INVALID) result.push(parsed);
 	});
 	return result;
@@ -204,11 +309,11 @@ function upgradeFrame(name, frame, keyFrames) {
 	};
 }
 function upgradeTransformation(transformation, keyFramesByVariable) {
-	if (!isRecord(transformation) || !isRecord(transformation.frames)) return transformation;
+	if (!isRecord$2(transformation) || !isRecord$2(transformation.frames)) return transformation;
 	const keyFrames = (typeof transformation.variable === "string" ? keyFramesByVariable.get(transformation.variable) : void 0) ?? {};
 	let fallback;
 	const frames = [];
-	for (const [name, frame] of Object.entries(transformation.frames)) if (!isRecord(frame)) frames.push({
+	for (const [name, frame] of Object.entries(transformation.frames)) if (!isRecord$2(frame)) frames.push({
 		at: name,
 		value: frame
 	});
@@ -236,27 +341,34 @@ function upgradeTransformation(transformation, keyFramesByVariable) {
 * input is never modified.
 */
 function upgradeGraphicConfig(input) {
-	if (!isRecord(input)) return input;
+	if (!isRecord$2(input)) return input;
 	const variables = Array.isArray(input.variables) ? input.variables : [];
 	const transformations = Array.isArray(input.transformations) ? input.transformations : [];
 	const keyFramesByVariable = /* @__PURE__ */ new Map();
-	for (const variable of variables) if (isRecord(variable) && "keyFrames" in variable && typeof variable.name === "string") keyFramesByVariable.set(variable.name, isRecord(variable.keyFrames) ? variable.keyFrames : {});
-	const formerFrames = transformations.some((transformation) => isRecord(transformation) && isRecord(transformation.frames));
+	for (const variable of variables) if (isRecord$2(variable) && "keyFrames" in variable && typeof variable.name === "string") keyFramesByVariable.set(variable.name, isRecord$2(variable.keyFrames) ? variable.keyFrames : {});
+	const formerFrames = transformations.some((transformation) => isRecord$2(transformation) && isRecord$2(transformation.frames));
 	if (keyFramesByVariable.size === 0 && !formerFrames) return input;
 	return {
 		...input,
 		...Array.isArray(input.variables) ? { variables: variables.map((variable) => {
-			if (!isRecord(variable) || !("keyFrames" in variable)) return variable;
+			if (!isRecord$2(variable) || !("keyFrames" in variable)) return variable;
 			return withoutKey(variable, "keyFrames");
 		}) } : {},
 		...Array.isArray(input.transformations) ? { transformations: transformations.map((transformation) => upgradeTransformation(transformation, keyFramesByVariable)) } : {}
 	};
 }
 // config/parse/parse-graphic-config.ts
-const VARIABLE_VALUE_PARSERS = {
+const SCALAR_VALUE_PARSERS = {
 	number: finiteNumber,
 	boolean,
 	text: string
+};
+const parseSeries = (value, path, issues) => normalizeSeries(value) ?? issues.add(path, "Expected a list of points { t, v } or an object with points", "config.expectedSeries");
+const parseXy = (value, path, issues) => normalizeXy(value) ?? issues.add(path, "Expected a list of points { x, v } or an object with points", "config.expectedXy");
+const VARIABLE_VALUE_PARSERS = {
+	...SCALAR_VALUE_PARSERS,
+	series: parseSeries,
+	xy: parseXy
 };
 const FRAME_VALUE_PARSERS = {
 	translate: point,
@@ -298,17 +410,17 @@ function parseFramePosition(value, path, issues, variable) {
 		});
 		return at;
 	}
-	return VARIABLE_VALUE_PARSERS[variable.type](value, path, issues);
+	return SCALAR_VALUE_PARSERS[variable.type](value, path, issues);
 }
 function parseVariable(value, path, issues, names) {
 	const input = record(value, path, issues);
 	if (input === INVALID) return INVALID;
-	const name = nonEmptyString(input.name, joinPath(path, "name"), issues);
-	const type = oneOf(VARIABLE_TYPES, input.type, joinPath(path, "type"), issues);
+	const name = nonEmptyString(input.name, joinPath$1(path, "name"), issues);
+	const type = oneOf(VARIABLE_TYPES, input.type, joinPath$1(path, "type"), issues);
 	if (name === INVALID || type === INVALID) return INVALID;
-	if (names.has(name)) return issues.add(joinPath(path, "name"), `Duplicate variable name: ${name}`, "config.duplicateVariable", { name });
+	if (names.has(name)) return issues.add(joinPath$1(path, "name"), `Duplicate variable name: ${name}`, "config.duplicateVariable", { name });
 	const parseValue = VARIABLE_VALUE_PARSERS[type];
-	const defaultValue = optional(input.defaultValue, (v) => parseValue(v, joinPath(path, "defaultValue"), issues));
+	const defaultValue = optional(input.defaultValue, (v) => parseValue(v, joinPath$1(path, "defaultValue"), issues));
 	if (defaultValue === INVALID) return INVALID;
 	const common = {
 		name,
@@ -316,10 +428,10 @@ function parseVariable(value, path, issues, names) {
 	};
 	let result;
 	if (type === "number") {
-		const minimum = finiteNumber(input.minimum, joinPath(path, "minimum"), issues);
-		const maximum = finiteNumber(input.maximum, joinPath(path, "maximum"), issues);
+		const minimum = finiteNumber(input.minimum, joinPath$1(path, "minimum"), issues);
+		const maximum = finiteNumber(input.maximum, joinPath$1(path, "maximum"), issues);
 		if (minimum === INVALID || maximum === INVALID) return INVALID;
-		if (minimum > maximum) return issues.add(joinPath(path, "maximum"), "Maximum must not be less than minimum", "config.maximumBelowMinimum");
+		if (minimum > maximum) return issues.add(joinPath$1(path, "maximum"), "Maximum must not be less than minimum", "config.maximumBelowMinimum");
 		result = {
 			...common,
 			type,
@@ -333,24 +445,41 @@ function parseVariable(value, path, issues, names) {
 	names.add(name);
 	return result;
 }
-function parseFrames(value, path, issues, type, variable) {
+/**
+* Number of one axis. A point is accepted as well and counts with its coordinate on that axis:
+* configurations restricted to an axis while their frames still held points stay usable
+* instead of losing the whole transformation.
+*/
+function axisNumber(axis) {
+	return (value, path, issues) => {
+		if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+			const single = value[axis];
+			if (typeof single === "number") return finiteNumber(single, `${path}.${axis}`, issues);
+		}
+		return finiteNumber(value, path, issues);
+	};
+}
+/** Parser of frame values and `default`: single numbers when restricted to one axis. */
+function frameValueParser(type, axis) {
+	return axis !== void 0 && hasAxis(type) ? axisNumber(axis) : FRAME_VALUE_PARSERS[type];
+}
+function parseFrames(value, path, issues, parseValue, variable) {
 	if (value === void 0 || value === null) return [];
 	if (!Array.isArray(value)) return expectedType(issues, path, "array", value);
-	const parseValue = FRAME_VALUE_PARSERS[type];
 	const result = [];
 	const taken = /* @__PURE__ */ new Map();
 	let valid = true;
 	for (const [index, entry] of value.entries()) {
-		const framePath = joinPath(path, String(index));
+		const framePath = joinPath$1(path, String(index));
 		const frame = record(entry, framePath, issues);
 		if (frame === INVALID) {
 			valid = false;
 			continue;
 		}
-		const at = parseFramePosition(frame.at, joinPath(framePath, "at"), issues, variable);
-		const parsedValue = frame.value === null ? null : parseValue(frame.value, joinPath(framePath, "value"), issues);
-		const easing = optional(frame.easing, (v) => oneOf(EASING_NAMES, v, joinPath(framePath, "easing"), issues));
-		const label = optional(frame.label, (v) => string(v, joinPath(framePath, "label"), issues));
+		const at = parseFramePosition(frame.at, joinPath$1(framePath, "at"), issues, variable);
+		const parsedValue = frame.value === null ? null : parseValue(frame.value, joinPath$1(framePath, "value"), issues);
+		const easing = optional(frame.easing, (v) => oneOf(EASING_NAMES, v, joinPath$1(framePath, "easing"), issues));
+		const label = optional(frame.label, (v) => string(v, joinPath$1(framePath, "label"), issues));
 		if (at === INVALID || parsedValue === INVALID || easing === INVALID || label === INVALID) {
 			valid = false;
 			continue;
@@ -358,7 +487,7 @@ function parseFrames(value, path, issues, type, variable) {
 		const position = resolveFramePosition(variable, at);
 		const other = taken.get(position);
 		if (other !== void 0) {
-			issues.add(joinPath(framePath, "at"), `Frame ${String(other)} is already at this position`, "config.framePositionTaken", { frame: other });
+			issues.add(joinPath$1(framePath, "at"), `Frame ${String(other)} is already at this position`, "config.framePositionTaken", { frame: other });
 			valid = false;
 			continue;
 		}
@@ -375,10 +504,10 @@ function parseFrames(value, path, issues, type, variable) {
 function parseTransition(value, path, issues) {
 	const input = record(value, path, issues);
 	if (input === INVALID) return INVALID;
-	const duration = finiteNumber(input.duration, joinPath(path, "duration"), issues);
-	const easing = oneOf(EASING_NAMES, input.easing ?? "linear", joinPath(path, "easing"), issues);
+	const duration = finiteNumber(input.duration, joinPath$1(path, "duration"), issues);
+	const easing = oneOf(EASING_NAMES, input.easing ?? "linear", joinPath$1(path, "easing"), issues);
 	if (duration === INVALID || easing === INVALID) return INVALID;
-	if (duration < 0) return issues.add(joinPath(path, "duration"), "Duration must not be negative", "config.negativeDuration");
+	if (duration < 0) return issues.add(joinPath$1(path, "duration"), "Duration must not be negative", "config.negativeDuration");
 	return {
 		duration,
 		easing
@@ -401,16 +530,20 @@ function parsePathOption(type, value, path, issues) {
 function parseTransformation(value, path, issues, variables) {
 	const input = record(value, path, issues);
 	if (input === INVALID) return INVALID;
-	const type = oneOf(TRANSFORMATION_TYPES, input.type, joinPath(path, "type"), issues);
-	const element = nonEmptyString(input.element, joinPath(path, "element"), issues);
-	const variableName = nonEmptyString(input.variable, joinPath(path, "variable"), issues);
+	const type = oneOf(TRANSFORMATION_TYPES, input.type, joinPath$1(path, "type"), issues);
+	const element = nonEmptyString(input.element, joinPath$1(path, "element"), issues);
+	const variableName = nonEmptyString(input.variable, joinPath$1(path, "variable"), issues);
 	if (type === INVALID || element === INVALID || variableName === INVALID) return INVALID;
 	const variable = variables.get(variableName);
-	if (!variable) return issues.add(joinPath(path, "variable"), `Unknown variable: ${variableName}`, "config.unknownVariable", { name: variableName });
-	const at = (key) => joinPath(path, key);
+	if (!variable) return issues.add(joinPath$1(path, "variable"), `Unknown variable: ${variableName}`, "config.unknownVariable", { name: variableName });
+	if (isChartVariable(variable)) return issues.add(joinPath$1(path, "variable"), `Variable ${variableName} of type ${variable.type} drives charts, not transformations`, "config.seriesTransformation", { name: variableName });
+	const at = (key) => joinPath$1(path, key);
 	const name = optional(input.name, (v) => nonEmptyString(v, at("name"), issues));
-	const frames = parseFrames(input.frames, at("frames"), issues, type, variable);
-	const fallback = optional(input.default, (v) => FRAME_VALUE_PARSERS[type](v, at("default"), issues));
+	const axis = hasAxis(type) ? optional(input.axis, (v) => oneOf(TRANSFORMATION_AXES, v, at("axis"), issues)) : void 0;
+	if (axis === INVALID) return INVALID;
+	const parseValue = frameValueParser(type, axis);
+	const frames = parseFrames(input.frames, at("frames"), issues, parseValue, variable);
+	const fallback = optional(input.default, (v) => parseValue(v, at("default"), issues));
 	const priority = optional(input.priority, (v) => finiteNumber(v, at("priority"), issues));
 	const transition = optional(input.transition, (v) => parseTransition(v, at("transition"), issues));
 	const bind = optional(input.bind, (v) => parseBind(v, at("bind"), issues));
@@ -430,18 +563,19 @@ function parseTransformation(value, path, issues, variables) {
 		...bind === true ? { bind } : {},
 		...origin === void 0 ? {} : { origin },
 		...pathId === void 0 ? {} : { path: pathId },
-		...orient === true ? { orient } : {}
+		...orient === true ? { orient } : {},
+		...axis === void 0 ? {} : { axis }
 	};
 }
 function parseElement(value, path, issues, ids) {
 	const input = record(value, path, issues);
 	if (input === INVALID) return INVALID;
-	const id = nonEmptyString(input.id, joinPath(path, "id"), issues);
+	const id = nonEmptyString(input.id, joinPath$1(path, "id"), issues);
 	if (id === INVALID) return INVALID;
-	if (ids.has(id)) return issues.add(joinPath(path, "id"), `Duplicate element id: ${id}`, "config.duplicateId", { id });
-	const name = optional(input.name, (v) => nonEmptyString(v, joinPath(path, "name"), issues));
+	if (ids.has(id)) return issues.add(joinPath$1(path, "id"), `Duplicate element id: ${id}`, "config.duplicateId", { id });
+	const name = optional(input.name, (v) => nonEmptyString(v, joinPath$1(path, "name"), issues));
 	if (name === INVALID) return INVALID;
-	const eventsPath = joinPath(path, "events");
+	const eventsPath = joinPath$1(path, "events");
 	const before = issues.issues.length;
 	const events = list(input.events, eventsPath, issues, (v, p) => nonEmptyString(v, p, issues));
 	if (issues.issues.length > before) return INVALID;
@@ -452,11 +586,121 @@ function parseElement(value, path, issues, ids) {
 		...events.length ? { events } : {}
 	};
 }
+/** Whether `name` is a time zone known to `Intl`, e.g. `Europe/Berlin` or `UTC`. */
+function isTimeZone$1(name) {
+	try {
+		new Intl.DateTimeFormat("en", { timeZone: name });
+		return true;
+	} catch {
+		return false;
+	}
+}
+/** Optional element ID, e.g. a tick template. */
+function optionalId(value, path, issues) {
+	return optional(value, (v) => nonEmptyString(v, path, issues));
+}
+function parseAxisBase(input, path, issues) {
+	const majorTick = optionalId(input.majorTick, joinPath$1(path, "majorTick"), issues);
+	const minorTick = optionalId(input.minorTick, joinPath$1(path, "minorTick"), issues);
+	const maxTicksPath = joinPath$1(path, "maxTicks");
+	const maxTicks = optional(input.maxTicks, (v) => {
+		const result = finiteNumber(v, maxTicksPath, issues);
+		if (result === INVALID) return INVALID;
+		return Number.isInteger(result) && result >= 2 ? result : issues.add(maxTicksPath, "Must be a whole number of at least 2", "config.maxTicksRange");
+	});
+	if (majorTick === INVALID || minorTick === INVALID || maxTicks === INVALID) return INVALID;
+	return {
+		...majorTick === void 0 ? {} : { majorTick },
+		...minorTick === void 0 ? {} : { minorTick },
+		...maxTicks === void 0 ? {} : { maxTicks }
+	};
+}
+function parseTimeAxis(value, path, issues) {
+	const input = record(value, path, issues);
+	if (input === INVALID) return INVALID;
+	const base = parseAxisBase(input, path, issues);
+	const zonePath = joinPath$1(path, "timeZone");
+	const timeZone = optional(input.timeZone, (v) => {
+		const name = nonEmptyString(v, zonePath, issues);
+		if (name === INVALID) return INVALID;
+		return name === "auto" || isTimeZone$1(name) ? name : issues.add(zonePath, `Unknown time zone: ${name}`, "config.unknownTimeZone", { name });
+	});
+	if (base === INVALID || timeZone === INVALID) return INVALID;
+	return {
+		...base,
+		...timeZone === void 0 ? {} : { timeZone }
+	};
+}
+function parseValueAxis(value, path, issues) {
+	const input = record(value, path, issues);
+	if (input === INVALID) return INVALID;
+	const base = parseAxisBase(input, path, issues);
+	const minimum = optional(input.minimum, (v) => finiteNumber(v, joinPath$1(path, "minimum"), issues));
+	const maximum = optional(input.maximum, (v) => finiteNumber(v, joinPath$1(path, "maximum"), issues));
+	if (base === INVALID || minimum === INVALID || maximum === INVALID) return INVALID;
+	if (minimum !== void 0 && maximum !== void 0 && maximum <= minimum) return issues.add(joinPath$1(path, "maximum"), "Maximum must be greater than minimum", "config.maximumBelowMinimum");
+	return {
+		...base,
+		...minimum === void 0 ? {} : { minimum },
+		...maximum === void 0 ? {} : { maximum }
+	};
+}
+function parseChart(value, path, issues, variables) {
+	const input = record(value, path, issues);
+	if (input === INVALID) return INVALID;
+	const at = (key) => joinPath$1(path, key);
+	const variableName = nonEmptyString(input.variable, at("variable"), issues);
+	const plot = optionalId(input.plot, at("plot"), issues);
+	if (variableName === INVALID || plot === INVALID) return INVALID;
+	const variable = variables.get(variableName);
+	if (!variable) return issues.add(at("variable"), `Unknown variable: ${variableName}`, "config.unknownVariable", { name: variableName });
+	if (!isChartVariableType(variable.type)) return issues.add(at("variable"), `Chart needs a series or xy variable: ${variableName}`, "config.expectedSeriesVariable", { name: variableName });
+	const xy = variable.type === "xy";
+	const wrongAxis = xy ? "timeAxis" : "xAxis";
+	if (input[wrongAxis] !== void 0) return issues.add(at(wrongAxis), xy ? "An xy chart has an xAxis, not a timeAxis" : "A series chart has a timeAxis, not an xAxis", "config.chartAxisMismatch", {
+		name: variableName,
+		type: variable.type
+	});
+	const name = optional(input.name, (v) => nonEmptyString(v, at("name"), issues));
+	const series = optionalId(input.series, at("series"), issues);
+	const area = optionalId(input.area, at("area"), issues);
+	const point = optionalId(input.point, at("point"), issues);
+	const timeAxis = optional(input.timeAxis, (v) => parseTimeAxis(v, at("timeAxis"), issues));
+	const xAxis = optional(input.xAxis, (v) => parseValueAxis(v, at("xAxis"), issues));
+	const valueAxis = optional(input.valueAxis, (v) => parseValueAxis(v, at("valueAxis"), issues));
+	const pointX = !xy && input.pointX !== void 0 ? issues.add(at("pointX"), "Only xy charts have a pointX", "config.pointXNeedsXy") : optional(input.pointX, (v) => numberVariableName(v, at("pointX"), issues, variables));
+	const pointValue = optional(input.pointValue, (v) => numberVariableName(v, at("pointValue"), issues, variables));
+	const before = issues.issues.length;
+	const placeholders = list(input.placeholders, at("placeholders"), issues, (v, p) => nonEmptyString(v, p, issues));
+	if (name === INVALID || series === INVALID || area === INVALID || point === INVALID || timeAxis === INVALID || xAxis === INVALID || valueAxis === INVALID || pointX === INVALID || pointValue === INVALID || issues.issues.length > before) return INVALID;
+	return {
+		...name === void 0 ? {} : { name },
+		variable: variableName,
+		...plot === void 0 ? {} : { plot },
+		...series === void 0 ? {} : { series },
+		...area === void 0 ? {} : { area },
+		...point === void 0 ? {} : { point },
+		...pointX === void 0 ? {} : { pointX },
+		...pointValue === void 0 ? {} : { pointValue },
+		...timeAxis === void 0 ? {} : { timeAxis },
+		...xAxis === void 0 ? {} : { xAxis },
+		...valueAxis === void 0 ? {} : { valueAxis },
+		...placeholders.length ? { placeholders } : {}
+	};
+}
+/** Name of a number variable, e.g. the position of a chart's point. */
+function numberVariableName(value, path, issues, variables) {
+	const name = nonEmptyString(value, path, issues);
+	if (name === INVALID) return INVALID;
+	const variable = variables.get(name);
+	if (!variable) return issues.add(path, `Unknown variable: ${name}`, "config.unknownVariable", { name });
+	return variable.type === "number" ? name : issues.add(path, `Expected a number variable: ${name}`, "config.expectedNumberVariable", { name });
+}
 function parseSettings(value, path, issues) {
 	const input = record(value, path, issues);
 	if (input === INVALID) return INVALID;
-	const mode = optional(input.mode, (v) => oneOf(MODES, v, joinPath(path, "mode"), issues));
-	const imageRendering = optional(input.imageRendering, (v) => oneOf(IMAGE_RENDERINGS, v, joinPath(path, "imageRendering"), issues));
+	const mode = optional(input.mode, (v) => oneOf(MODES, v, joinPath$1(path, "mode"), issues));
+	const imageRendering = optional(input.imageRendering, (v) => oneOf(IMAGE_RENDERINGS, v, joinPath$1(path, "imageRendering"), issues));
 	if (mode === INVALID || imageRendering === INVALID) return INVALID;
 	return {
 		...mode === void 0 ? {} : { mode },
@@ -483,6 +727,7 @@ function parseGraphicConfig(input) {
 	const variables = list(root.variables, "variables", issues, (v, p) => parseVariable(v, p, issues, variableNames));
 	const variablesByName = new Map(variables.map((variable) => [variable.name, variable]));
 	const transformations = list(root.transformations, "transformations", issues, (v, p) => parseTransformation(v, p, issues, variablesByName));
+	const charts = list(root.charts, "charts", issues, (v, p) => parseChart(v, p, issues, variablesByName));
 	const elementIds = /* @__PURE__ */ new Set();
 	const elements = list(root.elements, "elements", issues, (v, p) => parseElement(v, p, issues, elementIds));
 	const settings = optional(root.settings, (v) => parseSettings(v, "settings", issues));
@@ -490,6 +735,7 @@ function parseGraphicConfig(input) {
 		config: {
 			variables,
 			transformations,
+			...charts.length ? { charts } : {},
 			...elements.length ? { elements } : {},
 			...settings === void 0 || settings === INVALID ? {} : { settings }
 		},
@@ -541,6 +787,181 @@ function isSafeUrl(value) {
 	if (scheme === void 0) return true;
 	if (scheme === "data") return SAFE_DATA_URL.test(url);
 	return SAFE_SCHEMES.has(scheme);
+}
+// config/composition-config.ts
+/** Transformations that move, turn, scale or fade whole instances. */
+const COMPOSITION_TRANSFORMATION_TYPES = [
+	"translate",
+	"rotate",
+	"scale",
+	"opacity",
+	"motion-path"
+];
+/**
+* Format of instance IDs: a letter, then letters, digits and `_`. No dot: it separates the
+* levels of a path such as `station1.pump2.speed`.
+*/
+const INSTANCE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
+/** Separator of the levels in variable and element paths of compositions. */
+const PATH_SEPARATOR = ".";
+// config/parse/parse-composition-config.ts
+const EMPTY_COMPOSITION = {
+	stage: {
+		width: 1920,
+		height: 1080
+	},
+	items: []
+};
+function positiveNumber(value, path, issues) {
+	const parsed = finiteNumber(value, path, issues);
+	if (parsed === INVALID) return INVALID;
+	return parsed > 0 ? parsed : issues.add(path, "Must be greater than 0", "config.notPositive");
+}
+function parseStage(value, path, issues) {
+	const stage = record(value, path, issues);
+	if (stage === INVALID) return INVALID;
+	const width = positiveNumber(stage.width, joinPath$1(path, "width"), issues);
+	const height = positiveNumber(stage.height, joinPath$1(path, "height"), issues);
+	return width === INVALID || height === INVALID ? INVALID : {
+		width,
+		height
+	};
+}
+function parseSource(value, path, issues) {
+	if (typeof value === "string") return nonEmptyString(value, path, issues);
+	const source = record(value, path, issues);
+	if (source === INVALID) return INVALID;
+	const graphicId = nonEmptyString(source.graphicId, joinPath$1(path, "graphicId"), issues);
+	const versionPath = joinPath$1(path, "version");
+	const version = finiteNumber(source.version, versionPath, issues);
+	if (version !== INVALID && (!Number.isInteger(version) || version < 1)) {
+		issues.add(versionPath, "Must be a whole number of at least 1", "config.versionNumber");
+		return INVALID;
+	}
+	return graphicId === INVALID || version === INVALID ? INVALID : {
+		graphicId,
+		version
+	};
+}
+function parseInstanceId(value, path, issues, taken) {
+	const id = nonEmptyString(value, path, issues);
+	if (id === INVALID) return INVALID;
+	if (!INSTANCE_ID_PATTERN.test(id)) return issues.add(path, `Invalid instance id "${id}": a letter, then letters, digits or _`, "config.instanceIdFormat", { id });
+	if (taken.has(id)) return issues.add(path, `Duplicate instance id: ${id}`, "config.duplicateInstanceId", { id });
+	taken.add(id);
+	return id;
+}
+function parseItem(value, path, issues, taken) {
+	const item = record(value, path, issues);
+	if (item === INVALID) return INVALID;
+	const source = parseSource(item.source, joinPath$1(path, "source"), issues);
+	const x = finiteNumber(item.x, joinPath$1(path, "x"), issues);
+	const y = finiteNumber(item.y, joinPath$1(path, "y"), issues);
+	const width = positiveNumber(item.width, joinPath$1(path, "width"), issues);
+	const height = positiveNumber(item.height, joinPath$1(path, "height"), issues);
+	const rotation = optional(item.rotation, (v) => finiteNumber(v, joinPath$1(path, "rotation"), issues));
+	if (source === INVALID || x === INVALID || y === INVALID || width === INVALID || height === INVALID || rotation === INVALID) return INVALID;
+	const id = parseInstanceId(item.id, joinPath$1(path, "id"), issues, taken);
+	if (id === INVALID) return INVALID;
+	const values = parseItemValues(item.values, joinPath$1(path, "values"), issues);
+	const locked = item.locked === true;
+	return {
+		id,
+		source,
+		x,
+		y,
+		width,
+		height,
+		rotation: rotation ?? 0,
+		...values === void 0 ? {} : { values },
+		...locked ? { locked } : {}
+	};
+}
+/**
+* Start values of an instance: variable paths with a number, true/false or a text. Invalid
+* entries are dropped one by one and reported, the instance stays; whether the variables exist
+* is only known with the content (the portal checks it on save, the runtime ignores unknown
+* ones). Without valid entries the field is left out.
+*/
+function parseItemValues(value, path, issues) {
+	if (value === void 0 || value === null) return void 0;
+	const entries = record(value, path, issues);
+	if (entries === INVALID) return void 0;
+	const values = {};
+	for (const [name, entry] of Object.entries(entries)) if (typeof entry === "boolean" || typeof entry === "string" || typeof entry === "number" && Number.isFinite(entry)) values[name] = entry;
+	else issues.add(joinPath$1(path, name), "Expected a number, true/false or a text", "config.invalidStartValue", { name });
+	return Object.keys(values).length > 0 ? values : void 0;
+}
+/**
+* Validates a composition configuration (parsed JSON). Like graphic configurations, invalid
+* items are dropped and reported as issues; a missing or invalid stage falls back to
+* 1920 × 1080.
+*/
+function parseCompositionConfig(input) {
+	const issues = new IssueCollector();
+	const root = record(input, "", issues);
+	if (root === INVALID) return {
+		config: EMPTY_COMPOSITION,
+		issues: issues.issues
+	};
+	const stage = parseStage(root.stage, "stage", issues);
+	const taken = /* @__PURE__ */ new Set();
+	const items = list(root.items, "items", issues, (value, path) => parseItem(value, path, issues, taken));
+	const paths = list(root.paths, "paths", issues, (value, path) => parsePath(value, path, issues, taken));
+	const { config: animated, issues: animatedIssues } = parseGraphicConfig({
+		variables: root.variables ?? [],
+		transformations: root.transformations ?? []
+	});
+	for (const issue of animatedIssues) issues.issues.push(issue);
+	const itemIds = new Set(items.map((item) => item.id));
+	const pathNames = new Set(paths.map((entry) => entry.name));
+	const transformations = animated.transformations.filter((transformation, index) => isInstanceTransformation(transformation, `transformations[${String(index)}]`, {
+		issues,
+		itemIds,
+		pathNames
+	}));
+	return {
+		config: {
+			stage: stage === INVALID ? EMPTY_COMPOSITION.stage : stage,
+			items,
+			...animated.variables.length ? { variables: animated.variables } : {},
+			...transformations.length ? { transformations } : {},
+			...paths.length ? { paths } : {}
+		},
+		issues: issues.issues
+	};
+}
+/** A path of the stage; its name must differ from instance IDs and other paths. */
+function parsePath(value, path, issues, taken) {
+	const entry = record(value, path, issues);
+	if (entry === INVALID) return INVALID;
+	const d = nonEmptyString(entry.d, joinPath$1(path, "d"), issues);
+	if (d === INVALID) return INVALID;
+	const name = parseInstanceId(entry.name, joinPath$1(path, "name"), issues, taken);
+	return name === INVALID ? INVALID : {
+		name,
+		d
+	};
+}
+/**
+* Whether a parsed transformation can be applied to an instance: an allowed type, an existing
+* instance as target and, for `motion-path`, an existing path. Reports the reason otherwise.
+*/
+function isInstanceTransformation(transformation, path, context) {
+	const { issues, itemIds, pathNames } = context;
+	if (!COMPOSITION_TRANSFORMATION_TYPES.includes(transformation.type)) {
+		issues.add(joinPath$1(path, "type"), `Transformation type not available for instances: ${transformation.type}`, "config.instanceTransformationType", { type: transformation.type });
+		return false;
+	}
+	if (!itemIds.has(transformation.element)) {
+		issues.add(joinPath$1(path, "element"), `Unknown instance: ${transformation.element}`, "config.unknownInstance", { id: transformation.element });
+		return false;
+	}
+	if (transformation.type === "motion-path" && (transformation.path === void 0 || !pathNames.has(transformation.path))) {
+		issues.add(joinPath$1(path, "path"), `Unknown path: ${String(transformation.path)}`, "config.unknownPath", { name: String(transformation.path) });
+		return false;
+	}
+	return true;
 }
 // src/util/easing.ts
 const BACK_OVERSHOOT = 1.70158;
@@ -1048,7 +1469,9 @@ function createDomainEnds(config) {
 	switch (config.type) {
 		case "number": return [config.minimum, config.maximum];
 		case "boolean": return [false, true];
-		case "text": return [];
+		case "text":
+		case "series":
+		case "xy": return [];
 	}
 }
 function createVariableModel(config) {
@@ -1108,7 +1531,9 @@ function createTranslation(indexType, frames, interpolate) {
 	switch (indexType) {
 		case "number": return transition(frames, interpolate);
 		case "boolean":
-		case "text": return mapping(frames);
+		case "text":
+		case "series":
+		case "xy": return mapping(frames);
 	}
 }
 // src/runtime/scheduler.ts
@@ -1117,7 +1542,7 @@ const PHASES = [
 	"transform",
 	"render"
 ];
-const log$4 = createLogger("cuttleskin.scheduler");
+const log$7 = createLogger("cuttleskin.scheduler");
 /**
 * Executes scheduled tasks once per animation frame in the phases reset, transform and render.
 * - Higher priorities run first; equal priorities keep their scheduling order
@@ -1204,12 +1629,929 @@ var Scheduler = class extends Observable {
 		for (let entry = queue.shift(); entry; entry = queue.shift()) try {
 			entry.task();
 		} catch (error) {
-			log$4.error(`Error executing task in ${phase} phase`, error);
+			log$7.error(`Error executing task in ${phase} phase`, error);
 		}
 	}
 };
+// src/chart/time-scale.ts
+const SECOND = 1e3;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** Approximate length of one unit, used to estimate tick counts. */
+const UNIT_MS = {
+	second: SECOND,
+	minute: MINUTE,
+	hour: HOUR,
+	day: DAY,
+	month: 30.44 * DAY,
+	year: 365.25 * DAY
+};
+/** Nice major steps, smallest first, each with the step of its minor ticks (if any). */
+const STEPS = [
+	[{
+		unit: "second",
+		count: 1
+	}, void 0],
+	[{
+		unit: "second",
+		count: 5
+	}, {
+		unit: "second",
+		count: 1
+	}],
+	[{
+		unit: "second",
+		count: 15
+	}, {
+		unit: "second",
+		count: 5
+	}],
+	[{
+		unit: "second",
+		count: 30
+	}, {
+		unit: "second",
+		count: 10
+	}],
+	[{
+		unit: "minute",
+		count: 1
+	}, {
+		unit: "second",
+		count: 15
+	}],
+	[{
+		unit: "minute",
+		count: 5
+	}, {
+		unit: "minute",
+		count: 1
+	}],
+	[{
+		unit: "minute",
+		count: 15
+	}, {
+		unit: "minute",
+		count: 5
+	}],
+	[{
+		unit: "minute",
+		count: 30
+	}, {
+		unit: "minute",
+		count: 10
+	}],
+	[{
+		unit: "hour",
+		count: 1
+	}, {
+		unit: "minute",
+		count: 15
+	}],
+	[{
+		unit: "hour",
+		count: 3
+	}, {
+		unit: "hour",
+		count: 1
+	}],
+	[{
+		unit: "hour",
+		count: 6
+	}, {
+		unit: "hour",
+		count: 1
+	}],
+	[{
+		unit: "hour",
+		count: 12
+	}, {
+		unit: "hour",
+		count: 3
+	}],
+	[{
+		unit: "day",
+		count: 1
+	}, {
+		unit: "hour",
+		count: 6
+	}],
+	[{
+		unit: "day",
+		count: 2
+	}, {
+		unit: "day",
+		count: 1
+	}],
+	[{
+		unit: "day",
+		count: 7
+	}, {
+		unit: "day",
+		count: 1
+	}],
+	[{
+		unit: "month",
+		count: 1
+	}, void 0],
+	[{
+		unit: "month",
+		count: 3
+	}, {
+		unit: "month",
+		count: 1
+	}],
+	[{
+		unit: "month",
+		count: 6
+	}, {
+		unit: "month",
+		count: 1
+	}],
+	[{
+		unit: "year",
+		count: 1
+	}, {
+		unit: "month",
+		count: 3
+	}],
+	[{
+		unit: "year",
+		count: 2
+	}, {
+		unit: "year",
+		count: 1
+	}],
+	[{
+		unit: "year",
+		count: 5
+	}, {
+		unit: "year",
+		count: 1
+	}],
+	[{
+		unit: "year",
+		count: 10
+	}, {
+		unit: "year",
+		count: 2
+	}],
+	[{
+		unit: "year",
+		count: 25
+	}, {
+		unit: "year",
+		count: 5
+	}],
+	[{
+		unit: "year",
+		count: 50
+	}, {
+		unit: "year",
+		count: 10
+	}],
+	[{
+		unit: "year",
+		count: 100
+	}, {
+		unit: "year",
+		count: 20
+	}]
+];
+const partsFormats = /* @__PURE__ */ new Map();
+/** Formatter that splits a time into the wall clock fields of `timeZone`. */
+function partsFormat(timeZone) {
+	let format = partsFormats.get(timeZone);
+	if (!format) {
+		format = new Intl.DateTimeFormat("en-US", {
+			timeZone,
+			hourCycle: "h23",
+			year: "numeric",
+			month: "numeric",
+			day: "numeric",
+			hour: "numeric",
+			minute: "numeric",
+			second: "numeric"
+		});
+		partsFormats.set(timeZone, format);
+	}
+	return format;
+}
+/** Wall clock time in `timeZone`, written as if it were UTC (milliseconds since 1970). */
+function toWallClock(time, timeZone) {
+	const fields = {};
+	for (const part of partsFormat(timeZone).formatToParts(time)) if (part.type !== "literal") fields[part.type] = Number(part.value);
+	return Date.UTC(fields.year ?? 1970, (fields.month ?? 1) - 1, fields.day ?? 1, (fields.hour ?? 0) % 24, fields.minute ?? 0, fields.second ?? 0) + (time % SECOND + SECOND) % SECOND;
+}
+/** Inverse of `toWallClock`; for wall clock times that occur twice the earlier offset wins. */
+function fromWallClock(wall, timeZone) {
+	let time = wall - (toWallClock(wall, timeZone) - wall);
+	time = wall - (toWallClock(time, timeZone) - time);
+	return time;
+}
+/** Start of the step containing the wall clock time `wall`. */
+function floorWall(wall, { unit, count }) {
+	const date = new Date(wall);
+	switch (unit) {
+		case "second":
+		case "minute":
+		case "hour": {
+			const size = UNIT_MS[unit] * count;
+			const day = Math.floor(wall / DAY) * DAY;
+			return day + Math.floor((wall - day) / size) * size;
+		}
+		case "day": {
+			const days = Math.floor(wall / DAY);
+			const offset = count === 7 ? 3 : 0;
+			return (Math.floor((days + offset) / count) * count - offset) * DAY;
+		}
+		case "month": {
+			const months = date.getUTCFullYear() * 12 + date.getUTCMonth();
+			const start = Math.floor(months / count) * count;
+			return Date.UTC(Math.floor(start / 12), start % 12, 1);
+		}
+		case "year": return Date.UTC(Math.floor(date.getUTCFullYear() / count) * count, 0, 1);
+	}
+}
+/** Wall clock time `wall` moved forward by one step. */
+function addWall(wall, { unit, count }) {
+	if (unit === "month" || unit === "year") {
+		const date = new Date(wall);
+		const months = unit === "month" ? count : count * 12;
+		return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1);
+	}
+	return wall + UNIT_MS[unit] * count;
+}
+/** Times of the steps within [from, to]; `undefined` if there would be more than `limit`. */
+function stepTimes(from, to, step, timeZone, limit) {
+	const result = [];
+	let wall = floorWall(toWallClock(from, timeZone), step);
+	for (;;) {
+		const time = fromWallClock(wall, timeZone);
+		if (time > to) return result;
+		if (time >= from) {
+			if (result.length === limit) return void 0;
+			result.push(time);
+		}
+		wall = addWall(wall, step);
+	}
+}
+const LABEL_OPTIONS = {
+	second: {
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit"
+	},
+	minute: {
+		hour: "2-digit",
+		minute: "2-digit"
+	},
+	hour: {
+		hour: "2-digit",
+		minute: "2-digit"
+	},
+	day: {
+		day: "numeric",
+		month: "short"
+	},
+	month: {
+		month: "short",
+		year: "numeric"
+	},
+	year: { year: "numeric" }
+};
+/**
+* Nice time axis between `from` and `to`: the smallest step of the list above with at most
+* `maxTicks` major ticks, aligned to the wall clock of `timeZone` (full hours, midnight, Mondays,
+* first of the month). Labels follow the language of the page.
+*/
+function timeScale(from, to, maxTicks, timeZone) {
+	const limit = Math.max(2, maxTicks);
+	const span = to - from;
+	for (const [major, minor] of STEPS) {
+		if (span / (UNIT_MS[major.unit] * major.count) > limit + 1) continue;
+		const times = stepTimes(from, to, major, timeZone, limit);
+		if (!times) continue;
+		const format = new Intl.DateTimeFormat(void 0, {
+			...LABEL_OPTIONS[major.unit],
+			timeZone
+		});
+		const majorSet = new Set(times);
+		const minorTimes = minor ? (stepTimes(from, to, minor, timeZone, 1e4) ?? []).filter((time) => !majorSet.has(time)) : [];
+		return {
+			from,
+			to,
+			major: times.map((time) => ({
+				time,
+				label: format.format(time)
+			})),
+			minor: minorTimes
+		};
+	}
+	return {
+		from,
+		to,
+		major: [],
+		minor: []
+	};
+}
+// src/chart/time-zone.ts
+const log$6 = createLogger("cuttleskin.chart");
+/**
+* Shared through `globalThis`, so that it applies to all charts on the page, even if several
+* copies of the runtime are loaded (e.g. a page script and the Home Assistant card).
+*/
+const KEY = Symbol.for("cuttleskin.timeZone");
+function state() {
+	const store = globalThis;
+	const existing = store[KEY];
+	if (existing) return existing;
+	const created = {
+		zone: void 0,
+		listeners: /* @__PURE__ */ new Set()
+	};
+	store[KEY] = created;
+	return created;
+}
+/** Whether `name` is a time zone known to `Intl`, e.g. `Europe/Berlin` or `UTC`. */
+function isTimeZone(name) {
+	try {
+		new Intl.DateTimeFormat("en", { timeZone: name });
+		return true;
+	} catch {
+		return false;
+	}
+}
+/**
+* Sets the time zone for all charts on the page whose configuration says `auto` (the default);
+* charts with a fixed time zone keep it. Without an argument the charts use the time zone of the
+* device again. Unknown names are ignored with a warning.
+*/
+function setTimeZone(name) {
+	if (name !== void 0 && !isTimeZone(name)) {
+		log$6.warn(`Unknown time zone: ${name}`);
+		return;
+	}
+	const current = state();
+	if (current.zone === name) return;
+	current.zone = name;
+	for (const listener of [...current.listeners]) listener();
+}
+/** Time zone set with `setTimeZone`; `undefined` if the application has set none. */
+function getTimeZone() {
+	return state().zone;
+}
+/** Calls `listener` whenever `setTimeZone` changes the time zone; returns the unsubscribe function. */
+function onTimeZoneChange(listener) {
+	const { listeners } = state();
+	listeners.add(listener);
+	return () => listeners.delete(listener);
+}
+/** Time zone a chart uses: its fixed one, else the one set by the application, else the device's. */
+function resolveTimeZone(configured) {
+	if (configured !== void 0 && configured !== "auto") return configured;
+	return getTimeZone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+// src/chart/value-scale.ts
+const MANTISSAS = [
+	1,
+	2,
+	5
+];
+/** Minor ticks per major interval for each mantissa of the major step. */
+const MINOR_DIVISIONS = {
+	1: 5,
+	2: 4,
+	5: 5
+};
+function roundTo(value, decimals) {
+	return Number(value.toFixed(Math.min(Math.max(decimals, 0), 20)));
+}
+/** Decimal places needed to write multiples of `step` exactly. */
+function decimalsOf(step) {
+	return Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+}
+/** Multiples of `step` within [min, max], rounded to the step's precision. */
+function multiples(min, max, step, decimals) {
+	const result = [];
+	const epsilon = step * 1e-6;
+	for (let k = Math.ceil((min - epsilon) / step); k * step <= max + epsilon; k++) result.push(roundTo(k * step, decimals + 1));
+	return result;
+}
+/** Range to show: fixed ends win, the others come from the data or a sensible fallback. */
+function initialRange(input) {
+	let lo = input.minimum ?? input.dataMin;
+	let hi = input.maximum ?? input.dataMax;
+	if (lo === void 0 && hi === void 0) return [0, 1];
+	lo ??= Math.min(0, hi ?? 0);
+	hi ??= lo + 1;
+	if (hi > lo) return [lo, hi];
+	const span = Math.abs(lo) > 0 ? Math.abs(lo) * .1 : 1;
+	return [input.minimum ?? lo - span, input.maximum ?? hi + span];
+}
+/**
+* Nice value axis: the smallest step of 1, 2 or 5 × 10ⁿ with at most `maxTicks` major ticks.
+* Free ends are rounded outwards to the step, fixed ends stay as configured.
+*/
+function valueScale(input) {
+	const [lo, hi] = initialRange(input);
+	const maxTicks = Math.max(2, input.maxTicks);
+	let exponent = Math.floor(Math.log10((hi - lo) / maxTicks));
+	for (;;) {
+		for (const mantissa of MANTISSAS) {
+			const step = mantissa * 10 ** exponent;
+			const decimals = decimalsOf(step);
+			const min = input.minimum ?? roundTo(Math.floor(lo / step + 1e-9) * step, decimals + 1);
+			const max = input.maximum ?? roundTo(Math.ceil(hi / step - 1e-9) * step, decimals + 1);
+			const major = multiples(min, max, step, decimals);
+			if (major.length > maxTicks) continue;
+			const minorStep = step / MINOR_DIVISIONS[mantissa];
+			return {
+				min,
+				max,
+				major,
+				minor: multiples(min, max, minorStep, decimalsOf(minorStep)).filter((value) => !major.some((tick) => Math.abs(tick - value) < minorStep / 2)),
+				decimals
+			};
+		}
+		exponent++;
+	}
+}
+/** Position of `value` between the ends of the scale, 0 at `min` and 1 at `max`, clamped. */
+function valueFraction(scale, value) {
+	const fraction = (value - scale.min) / (scale.max - scale.min);
+	return Math.min(Math.max(fraction, 0), 1);
+}
+/** Label of a major tick in the language of the page. */
+function formatTickValue(value, decimals) {
+	return new Intl.NumberFormat(void 0, {
+		minimumFractionDigits: decimals,
+		maximumFractionDigits: decimals
+	}).format(value);
+}
+// src/chart/chart.ts
+const DEFAULT_MAX_TICKS = 6;
+/** Marks tick copies made by the runtime. */
+const COPY_ATTRIBUTE = "data-cuttleskin-copy";
+/** Matrix from the user space of `from` to the user space of `to`; identity if not rendered. */
+function between(from, to) {
+	const source = from.getCTM();
+	const target = to.getCTM();
+	if (!source || !target) return new DOMMatrix();
+	return DOMMatrix.fromMatrix(target).inverse().multiply(DOMMatrix.fromMatrix(source));
+}
+function apply(matrix, [x, y]) {
+	const point = matrix.transformPoint({
+		x,
+		y
+	});
+	return [point.x, point.y];
+}
+/** Bounds of the plot area in its own user space; read from the attributes for `<rect>`. */
+function plotRect(node) {
+	if (node instanceof SVGRectElement) return {
+		x: node.x.baseVal.value,
+		y: node.y.baseVal.value,
+		width: node.width.baseVal.value,
+		height: node.height.baseVal.value
+	};
+	return node.getBBox();
+}
+function format(value) {
+	return String(Math.round(value * 100) / 100);
+}
+/** Center of a bounding box in the user space of `target`. */
+function boxCenter(node, target) {
+	const box = node.getBBox();
+	return apply(between(node, target), [box.x + box.width / 2, box.y + box.height / 2]);
+}
+/**
+* Point of a tick template that lies on the axis, in the user space of its parent: the center of
+* its first `<line>`, else the center of the whole template.
+*/
+function tickAnchor(template, parent) {
+	const display = template.style.display;
+	template.style.display = "";
+	const line = template.querySelector("line");
+	const anchor = boxCenter(line instanceof SVGGraphicsElement ? line : template, parent);
+	template.style.display = display;
+	return anchor;
+}
+/**
+* Points of the series within [from, to] in plot coordinates (0..1 on both axes, y upwards),
+* split at gaps. Segments crossing `from` or `to` are cut at the edge.
+*/
+function seriesRuns(series, from, to, value) {
+	const result = [[]];
+	const span = to - from;
+	const x = (t) => (t - from) / span;
+	let previous;
+	for (const { t, v } of series.points) {
+		if (v === null) {
+			result.push([]);
+			previous = void 0;
+			continue;
+		}
+		const current = result[result.length - 1];
+		if (previous && previous.t < from && t > from) {
+			const at = previous.v + (v - previous.v) * (from - previous.t) / (t - previous.t);
+			current.push([0, value(at)]);
+		}
+		if (t >= from && t <= to) current.push([x(t), value(v)]);
+		if (previous && previous.t < to && t > to) {
+			const at = previous.v + (v - previous.v) * (to - previous.t) / (t - previous.t);
+			current.push([1, value(at)]);
+		}
+		previous = {
+			t,
+			v
+		};
+	}
+	return result;
+}
+/** Time range of the axis: the given range, else the extent of the points. */
+function timeRange(series) {
+	const first = series.points[0]?.t;
+	const last = series.points[series.points.length - 1]?.t;
+	const from = series.from ?? first;
+	const to = series.to ?? last;
+	if (from === void 0 || to === void 0) return void 0;
+	return to > from ? [from, to] : [from - 3e4, from + 3e4];
+}
+function valueExtent(series) {
+	let min;
+	let max;
+	for (const { v } of series.points) {
+		if (v === null) continue;
+		min = min === void 0 ? v : Math.min(min, v);
+		max = max === void 0 ? v : Math.max(max, v);
+	}
+	return [min, max];
+}
+/**
+* Data of a chart variable as series along the horizontal axis: `t` is the time of a `series`
+* or the x of an `xy` value. Anything else counts as no data.
+*/
+function asSeries(value, xy) {
+	if (value === null || typeof value !== "object" || !("points" in value)) return { points: [] };
+	if (!xy) return value;
+	return { points: value.points.map(({ x, v }) => ({
+		t: x,
+		v
+	})) };
+}
+/**
+* Value of the line at `t`: the point there or the straight line between its neighbours;
+* `undefined` outside the data and in gaps.
+*/
+function lineValueAt(series, t) {
+	const { points } = series;
+	for (let i = 0; i < points.length; i++) {
+		const current = points[i];
+		if (current.t === t) return current.v ?? void 0;
+		const next = points[i + 1];
+		if (next && current.t < t && t < next.t) {
+			if (current.v === null || next.v === null) return void 0;
+			return current.v + (next.v - current.v) * (t - current.t) / (next.t - current.t);
+		}
+	}
+}
+/** Last point with a value; the default position of a chart's point. */
+function lastPoint(series) {
+	for (let i = series.points.length - 1; i >= 0; i--) {
+		const entry = series.points[i];
+		if (entry && entry.v !== null) return {
+			t: entry.t,
+			v: entry.v
+		};
+	}
+}
+function finiteValue(variable) {
+	const value = variable?.value;
+	return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+/** A drawn element whose attributes or visibility the chart changes, with the original state. */
+var Saved = class {
+	#node;
+	#attributes = /* @__PURE__ */ new Map();
+	#display;
+	constructor(node) {
+		this.#node = node;
+		this.#display = node.style.display;
+	}
+	/** Attribute as drawn, before the chart changed it. */
+	original(name) {
+		return this.#attributes.has(name) ? this.#attributes.get(name) ?? null : this.#node.getAttribute(name);
+	}
+	set(name, value) {
+		if (!this.#attributes.has(name)) this.#attributes.set(name, this.#node.getAttribute(name));
+		this.#node.setAttribute(name, value);
+	}
+	hide() {
+		this.#node.style.display = "none";
+	}
+	/** Shows the element as drawn again after `hide`. */
+	show() {
+		this.#node.style.display = this.#display;
+	}
+	restore() {
+		for (const [name, value] of this.#attributes) if (value === null) this.#node.removeAttribute(name);
+		else this.#node.setAttribute(name, value);
+		this.#node.style.display = this.#display;
+	}
+};
+/**
+* Whether a chart has the roles it needs to draw: a plot area and a line or an area. The format
+* allows unfinished charts (e.g. while the editor assigns the roles); they leave the SVG as drawn.
+*/
+function isChartComplete(config) {
+	return config.plot !== void 0 && (config.series !== void 0 || config.area !== void 0);
+}
+/**
+* A chart drawn in the SVG, driven by a `series` variable (time axis) or an `xy` variable
+* (numeric x axis):
+* - Rewrites the geometry of the data line and the area below it
+* - Builds the ticks of both axes from copies of the drawn templates
+* - Moves the point marker to the current point
+* - Hides the templates and placeholders while it runs
+*
+* Colors, fonts and other presentation stay as drawn. Renders on value changes (also of the
+* point's variables) and when the application changes the time zone.
+*/
+var Chart = class extends Observable {
+	config;
+	#variable;
+	#xy;
+	#pointX;
+	#pointValue;
+	#plot;
+	#scheduler;
+	#getNode;
+	#saved = /* @__PURE__ */ new Map();
+	#unsubscribe = [];
+	#copies = [];
+	#unschedule;
+	#timeScale;
+	#xScale;
+	#valueScale;
+	/** Center of the point marker as drawn, in the user space of its parent; measured once. */
+	#pointAnchor;
+	/** Throws if the variable or the plot area do not exist, or the chart is not complete. */
+	constructor(config, context) {
+		super(context.events, "chart");
+		assert(isChartComplete(config), "Chart needs a plot area and a line or an area");
+		const variable = context.getVariable(config.variable);
+		const plot = context.getNode(config.plot);
+		assert(variable, `Variable does not exist: ${config.variable}`);
+		assert(plot, `Plot element does not exist: ${config.plot}`);
+		this.config = config;
+		this.#variable = variable;
+		this.#xy = variable.model.type === "xy";
+		this.#pointX = config.pointX === void 0 ? void 0 : context.getVariable(config.pointX);
+		this.#pointValue = config.pointValue === void 0 ? void 0 : context.getVariable(config.pointValue);
+		this.#plot = plot;
+		this.#scheduler = context.scheduler;
+		this.#getNode = (id) => context.getNode(id);
+		for (const id of config.placeholders ?? []) {
+			const node = this.#getNode(id);
+			if (node) this.#save(node).hide();
+		}
+		for (const axis of [
+			config.timeAxis,
+			config.xAxis,
+			config.valueAxis
+		]) for (const id of [axis?.majorTick, axis?.minorTick]) {
+			const node = id === void 0 ? null : this.#getNode(id);
+			if (node) this.#save(node).hide();
+		}
+		for (const source of [
+			variable,
+			this.#pointX,
+			this.#pointValue
+		]) {
+			if (!source) continue;
+			this.#unsubscribe.push(source.on("change", () => {
+				this.schedule();
+			}));
+		}
+		this.#unsubscribe.push(onTimeZoneChange(() => {
+			this.schedule();
+		}));
+	}
+	get name() {
+		return this.config.name ?? `chart_${this.config.plot ?? this.config.variable}`;
+	}
+	/** Scale of the time axis of the last render; `undefined` without data and for xy charts. */
+	get timeScale() {
+		return this.#timeScale;
+	}
+	/** Scale of the x axis of the last render; `undefined` for series charts. */
+	get xScale() {
+		return this.#xScale;
+	}
+	/** Scale of the value axis of the last render. */
+	get valueScale() {
+		return this.#valueScale;
+	}
+	/** Schedules a render in the next render phase. */
+	schedule() {
+		this.#unschedule?.();
+		this.#unschedule = this.#scheduler.scheduleRender(() => {
+			this.#unschedule = void 0;
+			this.#render();
+		});
+	}
+	destroy() {
+		this.#unschedule?.();
+		for (const unsubscribe of this.#unsubscribe) unsubscribe();
+		this.#removeCopies();
+		for (const saved of this.#saved.values()) saved.restore();
+		this.#saved.clear();
+		this.emit("destroy", this);
+		super.destroy();
+	}
+	#save(node) {
+		let saved = this.#saved.get(node);
+		if (!saved) {
+			saved = new Saved(node);
+			this.#saved.set(node, saved);
+		}
+		return saved;
+	}
+	/** Range along the horizontal axis and its ticks as fractions (0..1) with labels. */
+	#horizontalAxis(series) {
+		const { config } = this;
+		if (this.#xy) {
+			const first = series.points[0]?.t;
+			const last = series.points[series.points.length - 1]?.t;
+			const xs = valueScale({
+				dataMin: first,
+				dataMax: last,
+				minimum: config.xAxis?.minimum,
+				maximum: config.xAxis?.maximum,
+				maxTicks: config.xAxis?.maxTicks ?? DEFAULT_MAX_TICKS
+			});
+			this.#xScale = xs;
+			return {
+				range: [xs.min, xs.max],
+				major: xs.major.map((x) => ({
+					at: valueFraction(xs, x),
+					label: formatTickValue(x, xs.decimals)
+				})),
+				minor: xs.minor.map((x) => valueFraction(xs, x))
+			};
+		}
+		const range = timeRange(series);
+		const times = range ? timeScale(range[0], range[1], config.timeAxis?.maxTicks ?? DEFAULT_MAX_TICKS, resolveTimeZone(config.timeAxis?.timeZone)) : void 0;
+		this.#timeScale = times;
+		if (!range || !times) return void 0;
+		const fraction = (time) => (time - times.from) / (times.to - times.from);
+		return {
+			range,
+			major: times.major.map(({ time, label }) => ({
+				at: fraction(time),
+				label
+			})),
+			minor: times.minor.map(fraction)
+		};
+	}
+	#render() {
+		const series = asSeries(this.#variable.value, this.#xy);
+		const { config } = this;
+		const [dataMin, dataMax] = valueExtent(series);
+		const values = valueScale({
+			dataMin,
+			dataMax,
+			minimum: config.valueAxis?.minimum,
+			maximum: config.valueAxis?.maximum,
+			maxTicks: config.valueAxis?.maxTicks ?? DEFAULT_MAX_TICKS
+		});
+		const horizontal = this.#horizontalAxis(series);
+		const range = horizontal?.range;
+		this.#valueScale = values;
+		const rect = plotRect(this.#plot);
+		const toPlot = ([fx, fy]) => [rect.x + fx * rect.width, rect.y + (1 - fy) * rect.height];
+		const lines = range ? seriesRuns(series, range[0], range[1], (v) => valueFraction(values, v)).filter((run) => run.length > 0) : [];
+		this.#drawLine(lines, toPlot);
+		this.#drawArea(lines, toPlot);
+		this.#drawPoint(series, range, (v) => valueFraction(values, v), toPlot);
+		this.#removeCopies();
+		if (horizontal) this.#drawTicks("horizontal", this.#xy ? config.xAxis : config.timeAxis, toPlot, horizontal);
+		this.#drawTicks("vertical", config.valueAxis, toPlot, {
+			major: values.major.map((v) => ({
+				at: valueFraction(values, v),
+				label: formatTickValue(v, values.decimals)
+			})),
+			minor: values.minor.map((v) => valueFraction(values, v))
+		});
+		this.emit("render", this);
+	}
+	#drawLine(lines, toPlot) {
+		const id = this.config.series;
+		const node = id === void 0 ? null : this.#getNode(id);
+		if (!node) return;
+		const matrix = between(this.#plot, node);
+		const local = lines.map((run) => run.map((point) => apply(matrix, toPlot(point))));
+		if (node instanceof SVGPolylineElement) {
+			const points = local.flat().map(([x, y]) => `${format(x)},${format(y)}`);
+			this.#save(node).set("points", points.join(" "));
+			return;
+		}
+		const d = local.map((run) => run.map(([x, y], i) => `${i ? "L" : "M"}${format(x)} ${format(y)}`).join("")).join("");
+		this.#save(node).set("d", d);
+	}
+	#drawArea(lines, toPlot) {
+		const id = this.config.area;
+		const node = id === void 0 ? null : this.#getNode(id);
+		if (!node) return;
+		const matrix = between(this.#plot, node);
+		const local = (point) => apply(matrix, toPlot(point));
+		const d = lines.map((run) => {
+			const first = run[0];
+			const last = run[run.length - 1];
+			if (!first || !last) return "";
+			return `${[
+				[first[0], 0],
+				...run,
+				[last[0], 0]
+			].map(local).map(([x, y], i) => `${i ? "L" : "M"}${format(x)} ${format(y)}`).join("")}Z`;
+		}).join("");
+		this.#save(node).set("d", d);
+	}
+	/**
+	* Moves the point marker to the current point: x from `pointX` (xy charts) or the last point,
+	* the value from `pointValue` or the line at that x. Hidden without such a point or when x lies
+	* outside the horizontal axis.
+	*/
+	#drawPoint(series, range, fraction, toPlot) {
+		const id = this.config.point;
+		const node = id === void 0 ? null : this.#getNode(id);
+		const parent = node?.parentElement;
+		if (!node || !(parent instanceof SVGGraphicsElement)) return;
+		const saved = this.#save(node);
+		if (this.#pointAnchor === void 0) {
+			saved.show();
+			this.#pointAnchor = boxCenter(node, parent);
+		}
+		const last = lastPoint(series);
+		const x = this.#xy && this.#pointX ? finiteValue(this.#pointX) : last?.t;
+		const v = finiteValue(this.#pointValue) ?? (x === void 0 ? void 0 : x === last?.t ? last.v : lineValueAt(series, x));
+		if (!range || x === void 0 || v === void 0 || x < range[0] || x > range[1]) {
+			saved.hide();
+			return;
+		}
+		const [px, py] = apply(between(this.#plot, parent), toPlot([(x - range[0]) / (range[1] - range[0]), fraction(v)]));
+		const [ax, ay] = this.#pointAnchor;
+		const original = saved.original("transform") ?? "";
+		saved.set("transform", `translate(${format(px - ax)} ${format(py - ay)}) ${original}`.trim());
+		saved.show();
+	}
+	#drawTicks(axis, config, toPlot, ticks) {
+		const place = (id, entries) => {
+			const template = id === void 0 ? null : this.#getNode(id);
+			const parent = template?.parentElement;
+			if (!template || !(parent instanceof SVGGraphicsElement)) return;
+			const toParent = between(this.#plot, parent);
+			const [ax, ay] = tickAnchor(template, parent);
+			const original = template.getAttribute("transform") ?? "";
+			let insertAfter = template;
+			entries.forEach((entry, index) => {
+				const horizontal = axis === "horizontal";
+				const [px, py] = apply(toParent, toPlot(horizontal ? [entry.at, 0] : [0, entry.at]));
+				const dx = horizontal ? px - ax : 0;
+				const dy = horizontal ? 0 : py - ay;
+				const copy = this.#copy(template, index);
+				copy.setAttribute("transform", `translate(${format(dx)} ${format(dy)}) ${original}`.trim());
+				if (entry.label !== void 0) setLabel(copy, entry.label);
+				insertAfter.after(copy);
+				insertAfter = copy;
+				this.#copies.push(copy);
+			});
+		};
+		place(config?.minorTick, ticks.minor.map((at) => ({ at })));
+		place(config?.majorTick, ticks.major);
+	}
+	/** Copy of a tick template with unique IDs, visible and marked as copy. */
+	#copy(template, index) {
+		const copy = template.cloneNode(true);
+		for (const node of [copy, ...copy.querySelectorAll("[id]")]) if (node.id) node.id = `${node.id}--${String(index)}`;
+		copy.style.display = "";
+		copy.setAttribute(COPY_ATTRIBUTE, "");
+		return copy;
+	}
+	#removeCopies() {
+		for (const copy of this.#copies) copy.remove();
+		this.#copies = [];
+	}
+};
+/** Writes the label into the first `<tspan>`, else the first `<text>` of a tick copy. */
+function setLabel(copy, label) {
+	const target = copy.querySelector("tspan") ?? copy.querySelector("text");
+	if (target) target.textContent = label;
+}
 // src/runtime/element/attributes.ts
-const XLINK_NS$1 = "http://www.w3.org/1999/xlink";
+const XLINK_NS$2 = "http://www.w3.org/1999/xlink";
 function localMatrix(node) {
 	if (!(node instanceof SVGGraphicsElement)) return new DOMMatrix();
 	const consolidated = node.transform.baseVal.consolidate();
@@ -1284,7 +2626,7 @@ const ACCESSORS = {
 	}),
 	href: (node, assets) => ({
 		read: () => {
-			const url = node.getAttribute("href") ?? node.getAttributeNS(XLINK_NS$1, "href") ?? "";
+			const url = node.getAttribute("href") ?? node.getAttributeNS(XLINK_NS$2, "href") ?? "";
 			return url ? assets.nameOf(url) : "";
 		},
 		write: (value) => {
@@ -1292,12 +2634,12 @@ const ACCESSORS = {
 			if (url && isSafeUrl(url)) node.setAttribute("href", url);
 			else {
 				node.removeAttribute("href");
-				node.removeAttributeNS(XLINK_NS$1, "href");
+				node.removeAttributeNS(XLINK_NS$2, "href");
 			}
 		},
 		capture: () => {
 			const restoreHref = attributeRestorer(node, "href");
-			const restoreXlink = attributeRestorer(node, "href", XLINK_NS$1);
+			const restoreXlink = attributeRestorer(node, "href", XLINK_NS$2);
 			return () => {
 				restoreHref();
 				restoreXlink();
@@ -1379,7 +2721,7 @@ var ElementState = class {
 	}
 };
 // src/runtime/element/element.ts
-const log$3 = createLogger("cuttleskin.element");
+const log$5 = createLogger("cuttleskin.element");
 /**
 * Runtime wrapper of an SVG element.
 * - Collects transform functions and renders them in priority order in the render phase
@@ -1457,7 +2799,7 @@ var RuntimeElement = class extends Observable {
 		for (const { fn } of ordered) fn(this.#state);
 		this.#state.apply();
 		this.emit("render", this);
-		log$3.debug("Rendered element", this.id);
+		log$5.debug("Rendered element", this.id);
 	}
 };
 // src/runtime/transformation/types/appearance.ts
@@ -1541,15 +2883,37 @@ function applyInSvgSpace(transform, matrix) {
 		total: matrix.multiply(transform.total)
 	};
 }
+/**
+* Point values of a `translate` or `scale` transformation. With `axis`, the frames hold single
+* numbers for that axis and the other axis keeps `neutral` (0 for moves, 1 for scaling).
+*/
+function pointValues(model, neutral) {
+	const axis = model.config.axis;
+	if (axis === "x" || axis === "y") {
+		const numbers = model;
+		const translation = createTranslation(model.variable.type, numbers.frames, interpolateNumber);
+		return (value) => {
+			const single = translation(value, numbers.defaultValue(neutral));
+			return axis === "x" ? {
+				x: single,
+				y: neutral
+			} : {
+				x: neutral,
+				y: single
+			};
+		};
+	}
+	const translation = createTranslation(model.variable.type, model.frames, interpolatePoint);
+	return (value) => translation(value, model.defaultValue({
+		x: neutral,
+		y: neutral
+	}));
+}
 /** Moves the element by a point value in `<svg>` coordinates. */
 function translate(model) {
-	const translation = createTranslation(model.variable.type, model.frames, interpolatePoint);
 	return {
 		attributes: ["transform"],
-		calculate: (value) => translation(value, model.defaultValue({
-			x: 0,
-			y: 0
-		})),
+		calculate: pointValues(model, 0),
 		interpolate: interpolatePoint,
 		apply: (offset, { transform }) => ({ transform: applyInSvgSpace(transform, new DOMMatrix().translate(offset.x, offset.y)) })
 	};
@@ -1570,13 +2934,9 @@ function rotate(model) {
 }
 /** Scales the element by a point factor around `origin` in its own user space. */
 function scale(model) {
-	const translation = createTranslation(model.variable.type, model.frames, interpolatePoint);
 	return {
 		attributes: ["transform", "bbox"],
-		calculate: (value) => translation(value, model.defaultValue({
-			x: 1,
-			y: 1
-		})),
+		calculate: pointValues(model, 1),
 		interpolate: interpolatePoint,
 		apply: (factor, { transform, bbox }) => {
 			const pivot = boxPosition(bbox, model.config.origin);
@@ -1698,7 +3058,7 @@ function transitionUpdater(transition, interpolate, apply) {
 	};
 }
 // src/runtime/transformation/transformation.ts
-const log$2 = createLogger("cuttleskin.transformation");
+const log$4 = createLogger("cuttleskin.transformation");
 /** Shape followed by a `motion-path` transformation; throws if it does not exist or has no geometry. */
 function resolvePath(config, context) {
 	if (config.type !== "motion-path" || config.path === void 0) return void 0;
@@ -1734,7 +3094,7 @@ var Transformation = class extends Observable {
 		this.#scheduler = context.scheduler;
 		this.model = createTransformationModel(config, variable.model);
 		this.#type = createTransformType(this.model, context.settings, resolvePath(config, context));
-		if (config.bind && !this.#type.fromText) log$2.warn(`Transformation type does not support bind: ${config.type}`, this.model.name);
+		if (config.bind && !this.#type.fromText) log$4.warn(`Transformation type does not support bind: ${config.type}`, this.model.name);
 		const apply = (value) => {
 			this.#apply(value);
 		};
@@ -1799,6 +3159,16 @@ function convertValue(value, type) {
 			if (typeof value === "string") return value;
 			if (typeof value === "number" || typeof value === "boolean") return String(value);
 			return null;
+		case "series":
+		case "xy": {
+			const normalize = type === "series" ? normalizeSeries : normalizeXy;
+			if (typeof value === "string") try {
+				return normalize(JSON.parse(value));
+			} catch {
+				return null;
+			}
+			return normalize(value);
+		}
 	}
 }
 /** Clamps number values into the configured domain. */
@@ -1806,10 +3176,17 @@ function sanitizeValue(value, config) {
 	if (config.type !== "number" || typeof value !== "number") return value;
 	return Math.min(Math.max(value, config.minimum), config.maximum);
 }
-/** Display text of a value; numbers are rounded to integers. */
+/** Display text of a value; numbers are rounded to integers, series give their last value. */
 function formatValue(value) {
 	if (value === null) return "";
 	if (typeof value === "number") return String(Math.round(value));
+	if (typeof value === "object") {
+		for (let i = value.points.length - 1; i >= 0; i--) {
+			const v = value.points[i]?.v;
+			if (v !== void 0 && v !== null) return String(Math.round(v));
+		}
+		return "";
+	}
 	return String(value);
 }
 /** Value used when no `defaultValue` is configured. */
@@ -1818,6 +3195,8 @@ function domainDefault(config) {
 		case "number": return config.minimum;
 		case "boolean": return false;
 		case "text": return "";
+		case "series":
+		case "xy": return { points: [] };
 	}
 }
 // src/runtime/variable/variable.ts
@@ -1866,7 +3245,7 @@ const EMPTY_CONFIG = Object.freeze({
 	variables: [],
 	transformations: []
 });
-const log$1 = createLogger("cuttleskin.runtime");
+const log$3 = createLogger("cuttleskin.runtime");
 /**
 * Builds variables, elements and transformations from a graphic configuration and manages their lifecycle.
 * Entries that fail to initialize (e.g. missing SVG element) are logged and skipped.
@@ -1877,6 +3256,7 @@ var Runtime = class {
 	#variables = /* @__PURE__ */ new Map();
 	#elements = /* @__PURE__ */ new Map();
 	#transformations = [];
+	#charts = [];
 	constructor(context) {
 		this.#context = context;
 	}
@@ -1890,6 +3270,9 @@ var Runtime = class {
 	get transformations() {
 		return this.#transformations;
 	}
+	get charts() {
+		return this.#charts;
+	}
 	/** Replaces the current configuration; the previous one is destroyed and its DOM changes restored. */
 	load(config) {
 		this.#clear();
@@ -1899,7 +3282,9 @@ var Runtime = class {
 		const context = this.#transformationContext();
 		for (const transformation of config.transformations) this.#createTransformation(transformation, context);
 		for (const transformation of this.#transformations) transformation.schedule();
-		log$1.debug(`Loaded ${String(this.#variables.size)} variables, ${String(this.#transformations.length)} transformations`);
+		for (const chart of config.charts ?? []) this.#createChart(chart);
+		for (const chart of this.#charts) chart.schedule();
+		log$3.debug(`Loaded ${String(this.#variables.size)} variables, ${String(this.#transformations.length)} transformations`);
 	}
 	getVariable(name) {
 		return this.#variables.get(name);
@@ -1908,7 +3293,7 @@ var Runtime = class {
 	setValue(name, value, formattedValue) {
 		const variable = this.#variables.get(name);
 		if (!variable) {
-			log$1.warn(`Variable does not exist: ${name}`);
+			log$3.warn(`Variable does not exist: ${name}`);
 			return;
 		}
 		variable.setValue(value, formattedValue);
@@ -1935,6 +3320,8 @@ var Runtime = class {
 		this.#config = EMPTY_CONFIG;
 	}
 	#clear() {
+		for (const chart of this.#charts) chart.destroy();
+		this.#charts = [];
 		for (const transformation of this.#transformations) transformation.destroy();
 		for (const variable of this.#variables.values()) variable.destroy();
 		for (const element of this.#elements.values()) element.destroy();
@@ -1956,7 +3343,7 @@ var Runtime = class {
 	#createElement(config) {
 		const node = this.#context.document.getElement(config.id);
 		if (!node) {
-			log$1.error(`Error initializing element: ${config.id}`, "Element does not exist");
+			log$3.error(`Error initializing element: ${config.id}`, "Element does not exist");
 			return;
 		}
 		this.#elements.set(config.id, this.#newElement(node, config));
@@ -1968,7 +3355,24 @@ var Runtime = class {
 		try {
 			this.#transformations.push(new Transformation(config, context));
 		} catch (error) {
-			log$1.error(`Error initializing transformation: ${config.name ?? `${config.type}_${config.element}`}`, error);
+			log$3.error(`Error initializing transformation: ${config.name ?? `${config.type}_${config.element}`}`, error);
+		}
+	}
+	#createChart(config) {
+		if (!isChartComplete(config)) return;
+		const { scheduler, document, events } = this.#context;
+		const context = {
+			scheduler,
+			getVariable: (name) => this.getVariable(name),
+			getNode: (id) => document.getElement(id)
+		};
+		try {
+			this.#charts.push(new Chart(config, events ? {
+				...context,
+				events
+			} : context));
+		} catch (error) {
+			log$3.error(`Error initializing chart: ${config.name ?? config.plot}`, error);
 		}
 	}
 	#transformationContext() {
@@ -1998,7 +3402,7 @@ async function loadGraphicConfig(url, init) {
 	return parseGraphicConfigJson(await fetchText(url, init));
 }
 // src/document/sanitize.ts
-const SVG_NS$1 = "http://www.w3.org/2000/svg";
+const SVG_NS$3 = "http://www.w3.org/2000/svg";
 /** SVG elements that can run script or embed HTML; removed with their content. */
 const BLOCKED_ELEMENTS = /* @__PURE__ */ new Set([
 	"script",
@@ -2025,7 +3429,7 @@ function animatesUnsafeAttribute(element) {
 }
 /** Whether the element must be removed with its content. */
 function isBlocked(element) {
-	if (element.namespaceURI !== SVG_NS$1) return true;
+	if (element.namespaceURI !== SVG_NS$3) return true;
 	const name = element.localName.toLowerCase();
 	if (BLOCKED_ELEMENTS.has(name)) return true;
 	return ANIMATION_ELEMENTS.has(name) && animatesUnsafeAttribute(element);
@@ -2068,14 +3472,14 @@ function sanitizeSvg(root) {
 	return true;
 }
 // src/document/document.ts
-const SVG_NS = "http://www.w3.org/2000/svg";
-const XLINK_NS = "http://www.w3.org/1999/xlink";
+const SVG_NS$2 = "http://www.w3.org/2000/svg";
+const XLINK_NS$1 = "http://www.w3.org/1999/xlink";
 /** Parses SVG markup; markup with several root elements is parsed as children of a wrapper. */
 function parseMarkup(markup) {
 	const parser = new DOMParser();
 	const document = parser.parseFromString(markup, "image/svg+xml");
 	if (!document.querySelector("parsererror")) return [document.documentElement];
-	const wrapped = parser.parseFromString(`<svg xmlns="${SVG_NS}" xmlns:xlink="${XLINK_NS}">${markup}</svg>`, "image/svg+xml");
+	const wrapped = parser.parseFromString(`<svg xmlns="${SVG_NS$2}" xmlns:xlink="${XLINK_NS$1}">${markup}</svg>`, "image/svg+xml");
 	const error = wrapped.querySelector("parsererror");
 	assert(!error, `Invalid SVG markup: ${error?.textContent ?? ""}`);
 	return [...wrapped.documentElement.childNodes];
@@ -2138,7 +3542,7 @@ var GraphicDocument = class extends Observable {
 	constructor(container, parent) {
 		super(parent, "document");
 		this.container = container;
-		this.contentLayer = container.ownerDocument.createElementNS(SVG_NS, "svg");
+		this.contentLayer = container.ownerDocument.createElementNS(SVG_NS$2, "svg");
 		this.contentLayer.setAttribute("overflow", "hidden");
 		this.contentLayer.style.display = "block";
 		container.replaceChildren(this.contentLayer);
@@ -2250,7 +3654,7 @@ var GraphicDocument = class extends Observable {
 			svg.removeAttribute("viewBox");
 		}
 		const images = [...node.querySelectorAll("image"), ...node.localName === "image" ? [node] : []];
-		for (const image of images) for (const [namespace, name] of [[null, "href"], [XLINK_NS, "href"]]) {
+		for (const image of images) for (const [namespace, name] of [[null, "href"], [XLINK_NS$1, "href"]]) {
 			const url = image.getAttributeNS(namespace, name);
 			if (url) image.setAttributeNS(namespace, namespace ? "xlink:href" : "href", this.resolve(url));
 		}
@@ -2589,13 +3993,30 @@ var PointerControl = class {
 	};
 };
 // src/view/view.ts
+/** Surface of a graphic: the viewport becomes the `viewBox` of the content layer. */
+function documentSurface(document) {
+	return {
+		container: document.container,
+		viewSize: () => document.viewSize(),
+		contentBounds: () => document.contentBounds(),
+		show(viewport) {
+			document.contentLayer.setAttribute("viewBox", viewport.viewBox);
+		},
+		resized({ width, height }) {
+			document.contentLayer.setAttribute("width", String(width));
+			document.contentLayer.setAttribute("height", String(height));
+		},
+		onContentChange: (listener) => document.on("contentChange", listener)
+	};
+}
 const DEFAULT_DURATION = 400;
 /**
-* Visible area of the graphic: zooming, panning and fitting the content into the container.
-* Viewport changes are written to the content layer's `viewBox` once per animation frame.
+* Visible area of a graphic or composition: zooming, panning and fitting the content into the
+* container. Viewport changes are shown on the surface (for graphics the content layer's
+* `viewBox`) once per animation frame.
 */
 var View = class extends Observable {
-	#document;
+	#surface;
 	#pointer;
 	#resizeObserver;
 	#unsubscribe;
@@ -2603,19 +4024,20 @@ var View = class extends Observable {
 	#applied;
 	#animation;
 	#frameId;
-	constructor(document, parent) {
+	constructor(target, parent) {
 		super(parent, "view");
-		this.#document = document;
-		this.#pointer = new PointerControl(this, document.container);
-		this.#unsubscribe = document.on("contentChange", () => {
+		const surface = target instanceof GraphicDocument ? documentSurface(target) : target;
+		this.#surface = surface;
+		this.#pointer = new PointerControl(this, surface.container);
+		this.#unsubscribe = surface.onContentChange?.(() => {
 			this.resize();
-		});
+		}) ?? (() => void 0);
 		this.#resizeObserver = new ResizeObserver(() => {
-			const { width, height } = this.#document.viewSize();
+			const { width, height } = this.#surface.viewSize();
 			const current = this.#viewport.viewSize;
 			if (width !== current.width || height !== current.height) this.resize();
 		});
-		this.#resizeObserver.observe(document.container);
+		this.#resizeObserver.observe(surface.container);
 		this.resize();
 	}
 	get viewport() {
@@ -2629,12 +4051,11 @@ var View = class extends Observable {
 	* When the content bounds change, the visible area starts at the content's top-left corner.
 	*/
 	resize() {
-		const viewSize = this.#document.viewSize();
-		const contentBounds = this.#document.contentBounds();
+		const viewSize = this.#surface.viewSize();
+		const contentBounds = this.#surface.contentBounds();
 		const previous = this.#viewport.contentBounds;
 		const contentMoved = previous.x !== contentBounds.x || previous.y !== contentBounds.y || previous.width !== contentBounds.width || previous.height !== contentBounds.height;
-		this.#document.contentLayer.setAttribute("width", String(viewSize.width));
-		this.#document.contentLayer.setAttribute("height", String(viewSize.height));
+		this.#surface.resized?.(viewSize);
 		this.setViewport(this.#viewport.with({
 			viewSize,
 			contentBounds,
@@ -2717,14 +4138,14 @@ var View = class extends Observable {
 	}
 	#apply() {
 		const viewport = this.#viewport;
-		this.#document.contentLayer.setAttribute("viewBox", viewport.viewBox);
+		this.#surface.show(viewport);
 		if (this.#applied?.zoomLevel !== viewport.zoomLevel) this.emit("zoomChange", viewport.zoomLevel);
 		this.#applied = viewport;
 		this.emit("viewportChange", viewport);
 	}
 };
 // src/graphic.ts
-const log = createLogger("cuttleskin.graphic");
+const log$2 = createLogger("cuttleskin.graphic");
 /**
 * An interactive SVG graphic in a container element: loads markup and configuration,
 * connects variables with the SVG and manages the visible area.
@@ -2787,14 +4208,14 @@ var Graphic = class extends Observable {
 	load(markup, config) {
 		try {
 			const { config: parsed, issues } = typeof config === "string" ? parseGraphicConfigJson(config) : parseGraphicConfig(config);
-			for (const issue of issues) log.warn(`Invalid configuration at ${issue.path || "/"}: ${issue.message}`);
+			for (const issue of issues) log$2.warn(`Invalid configuration at ${issue.path || "/"}: ${issue.message}`);
 			if (parsed.settings) this.setSettings(parsed.settings);
 			this.document.load(markup);
 			this.runtime.load(parsed);
 			this.emit("ready");
 			return issues;
 		} catch (error) {
-			log.error("Error initializing graphic", error);
+			log$2.error("Error initializing graphic", error);
 			this.emit("error", error);
 			throw error;
 		}
@@ -2806,7 +4227,7 @@ var Graphic = class extends Observable {
 		try {
 			[markup, config] = await Promise.all([fetchText(markupUrl), fetchText(configUrl)]);
 		} catch (error) {
-			log.error("Could not load graphic files", error);
+			log$2.error("Could not load graphic files", error);
 			this.emit("error", error);
 			throw error;
 		}
@@ -2841,4 +4262,979 @@ var Graphic = class extends Observable {
 function create(container, settings) {
 	return new Graphic(container, settings);
 }
-export { ANCHOR_NAMES, ConfigError, DEFAULT_SETTINGS, DomObservable, EASINGS, EASING_NAMES, ElementState, Graphic, GraphicDocument, IMAGE_RENDERINGS, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, MODES, Observable, PointerControl, RANGE_ENDS, Runtime, RuntimeElement, Scheduler, TRANSFORMATION_TYPES, Transformation, VARIABLE_TYPES, Variable, View, Viewport, animate, assert, assetName, boxPosition, combinedBoundingBox, convertValue, create, createAccessor, createAssetResolver, createFrames, createLogger, createTransformType, createTransformationModel, createTranslation, createVariableModel, discreteUpdater, domainDefault, fetchText, formatColor, formatValue, interpolateColor, interpolateCssColor, interpolateDiscrete, interpolateNumber, interpolatePoint, isEasingName, isLogLevelEnabled, isRangeEnd, isSafeUrl, loadGraphicConfig, mapping, parseColor, parseGraphicConfig, parseGraphicConfigJson, parseGraphicConfigStrict, resolveEasing, resolveFramePosition, resolveSettings, sanitizeSvg, sanitizeValue, screenBBox, setLogLevel, totalMatrix, transition, transitionUpdater, upgradeGraphicConfig };
+// src/composition/instance-motion.ts
+const SVG_NS$1 = "http://www.w3.org/2000/svg";
+const IDENTITY_MATRIX = Object.freeze({
+	a: 1,
+	b: 0,
+	c: 0,
+	d: 1,
+	e: 0,
+	f: 0
+});
+function isIdentity({ a, b, c, d, e, f }) {
+	return a === 1 && b === 0 && c === 0 && d === 1 && e === 0 && f === 0;
+}
+const NO_EFFECT = Object.freeze({
+	matrix: IDENTITY_MATRIX,
+	opacity: 1
+});
+/**
+* Variables and transformations of a composition (`variables`, `transformations`, `paths`).
+* They act on stand-ins: an invisible SVG in stage size holds a group with the box of every
+* instance and the paths. The runtime of graphics transforms these groups exactly as it
+* transforms elements of a graphic (frames, easing, transitions, anchors, motion along
+* paths); after every render the resulting matrix and opacity are reported for the instance.
+*/
+var InstanceMotion = class {
+	#svg;
+	#groups = /* @__PURE__ */ new Map();
+	#nodes = /* @__PURE__ */ new Map();
+	#scheduler;
+	#runtime;
+	#events = new Observable();
+	/** Axes on which `translate` gives the position on the stage, per instance. */
+	#positioned = /* @__PURE__ */ new Map();
+	/** Distance from the box of each instance to its stand-in. */
+	#boxes = /* @__PURE__ */ new Map();
+	#onEffect;
+	/**
+	* Builds the stand-ins in `parent` (the stage) and loads the configuration. `onEffect`
+	* receives every change; `onVariableChange` the changes of the composition's variables.
+	*/
+	constructor(parent, config, onEffect, onVariableChange) {
+		const document = parent.ownerDocument;
+		const svg = document.createElementNS(SVG_NS$1, "svg");
+		const { width, height } = config.stage;
+		svg.setAttribute("viewBox", `0 0 ${String(width)} ${String(height)}`);
+		svg.setAttribute("width", String(width));
+		svg.setAttribute("height", String(height));
+		svg.setAttribute("aria-hidden", "true");
+		svg.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;overflow:visible;";
+		for (const transformation of config.transformations ?? []) {
+			if (transformation.type !== "translate") continue;
+			const axes = this.#positioned.get(transformation.element) ?? {
+				x: false,
+				y: false
+			};
+			this.#positioned.set(transformation.element, {
+				x: axes.x || transformation.axis !== "y",
+				y: axes.y || transformation.axis !== "x"
+			});
+		}
+		for (const item of config.items) {
+			const group = document.createElementNS(SVG_NS$1, "g");
+			group.id = item.id;
+			const box = document.createElementNS(SVG_NS$1, "rect");
+			box.setAttribute("fill", "none");
+			group.append(box);
+			this.#placeStandIn(item.id, box, item);
+			svg.append(group);
+			this.#groups.set(item.id, group);
+			this.#nodes.set(item.id, group);
+		}
+		for (const path of config.paths ?? []) {
+			const node = document.createElementNS(SVG_NS$1, "path");
+			node.id = path.name;
+			node.setAttribute("d", path.d);
+			node.setAttribute("fill", "none");
+			svg.append(node);
+			this.#nodes.set(path.name, node);
+		}
+		parent.append(svg);
+		this.#svg = svg;
+		this.#onEffect = onEffect;
+		this.#events.on("element.render", (element) => {
+			this.#report(element.id);
+		});
+		this.#events.on("variable.change", (variable, value, formatted) => {
+			onVariableChange(variable.name, value, String(formatted));
+		});
+		this.#scheduler = new Scheduler(this.#events);
+		const settings = resolveSettings();
+		this.#runtime = new Runtime({
+			scheduler: this.#scheduler,
+			document: { getElement: (id) => this.#nodes.get(id) ?? null },
+			assets: createAssetResolver(),
+			settings,
+			events: this.#events
+		});
+		this.#runtime.load({
+			variables: config.variables ?? [],
+			transformations: config.transformations ?? []
+		});
+	}
+	/** The composition's own variables. */
+	get variables() {
+		return this.#runtime.variables;
+	}
+	setValue(name, value, formattedValue) {
+		this.#runtime.setValue(name, value, formattedValue);
+	}
+	getValue(name) {
+		return this.#runtime.getValue(name);
+	}
+	/** Moves the stand-in of an instance with its box, e.g. while the editor drags it. */
+	place(id, box) {
+		const rect = this.#groups.get(id)?.firstElementChild;
+		if (!rect) return;
+		this.#placeStandIn(id, rect, box);
+		this.#report(id);
+	}
+	/**
+	* Puts the stand-in of an instance at its box, except on the axes where `translate` gives the
+	* position on the stage: there it starts at 0, so the value of `translate` is that position.
+	*/
+	#placeStandIn(id, rect, box) {
+		const axes = this.#positioned.get(id);
+		const x = axes?.x ? 0 : box.x;
+		const y = axes?.y ? 0 : box.y;
+		this.#boxes.set(id, {
+			dx: x - box.x,
+			dy: y - box.y
+		});
+		rect.setAttribute("x", String(x));
+		rect.setAttribute("y", String(y));
+		rect.setAttribute("width", String(box.width));
+		rect.setAttribute("height", String(box.height));
+	}
+	/** Reports what the runtime did to the stand-in of `id`, relative to the box of the instance. */
+	#report(id) {
+		const group = this.#groups.get(id);
+		if (!group) return;
+		const effect = effectOf(group);
+		const { dx, dy } = this.#boxes.get(id) ?? {
+			dx: 0,
+			dy: 0
+		};
+		if (dx === 0 && dy === 0) {
+			this.#onEffect(id, effect);
+			return;
+		}
+		const { a, b, c, d, e, f } = effect.matrix;
+		this.#onEffect(id, {
+			...effect,
+			matrix: {
+				a,
+				b,
+				c,
+				d,
+				e: a * dx + c * dy + e,
+				f: b * dx + d * dy + f
+			}
+		});
+	}
+	destroy() {
+		this.#runtime.destroy();
+		this.#scheduler.destroy();
+		this.#events.destroy();
+		this.#svg.remove();
+	}
+};
+/** Matrix and opacity the runtime has written to the stand-in of an instance. */
+function effectOf(group) {
+	const consolidated = group.transform.baseVal.consolidate();
+	let matrix = IDENTITY_MATRIX;
+	if (consolidated) {
+		const { a, b, c, d, e, f } = consolidated.matrix;
+		matrix = {
+			a,
+			b,
+			c,
+			d,
+			e,
+			f
+		};
+	}
+	const opacity = parseFloat(group.style.opacity);
+	return {
+		matrix,
+		opacity: Number.isFinite(opacity) ? opacity : 1
+	};
+}
+// src/composition/start-values.ts
+function isRecord$1(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+/**
+* `value` as start value of a variable of `type`, numbers limited to `minimum` … `maximum`;
+* `undefined` when the type does not fit.
+*/
+function fitting(variable, value) {
+	switch (variable.type) {
+		case "number": {
+			if (typeof value !== "number") return void 0;
+			const min = typeof variable.minimum === "number" ? variable.minimum : -Infinity;
+			const max = typeof variable.maximum === "number" ? variable.maximum : Infinity;
+			return Math.min(Math.max(value, min), max);
+		}
+		case "boolean": return typeof value === "boolean" ? value : void 0;
+		case "text": return typeof value === "string" ? value : void 0;
+		default: return;
+	}
+}
+/**
+* Replaces the `defaultValue` of the variables named in `values`, so that they start with these
+* values right away (without transitions). Returns the new list, the replaced defaults and the
+* names that matched no variable or whose value has the wrong type.
+*/
+function replaceDefaults(variables, values) {
+	const replaced = /* @__PURE__ */ new Map();
+	return {
+		variables: variables.map((variable) => {
+			if (!isRecord$1(variable) || typeof variable.name !== "string") return variable;
+			const value = values[variable.name];
+			if (value === void 0) return variable;
+			const start = fitting(variable, value);
+			if (start === void 0) return variable;
+			replaced.set(variable.name, variable.defaultValue);
+			return {
+				...variable,
+				defaultValue: start
+			};
+		}),
+		replaced,
+		ignored: Object.keys(values).filter((name) => !replaced.has(name))
+	};
+}
+/**
+* Graphic configuration (JSON text or parsed JSON) whose variables start with `values`. Values
+* of unknown variables and of the wrong type are returned in `ignored`; a configuration without
+* a list of variables stays as it is.
+*/
+function graphicWithStartValues(config, values) {
+	if (!values || Object.keys(values).length === 0) return {
+		config,
+		replaced: /* @__PURE__ */ new Map(),
+		ignored: []
+	};
+	let parsed = config;
+	if (typeof config === "string") try {
+		parsed = JSON.parse(config);
+	} catch {
+		return {
+			config,
+			replaced: /* @__PURE__ */ new Map(),
+			ignored: Object.keys(values)
+		};
+	}
+	if (!isRecord$1(parsed) || !Array.isArray(parsed.variables)) return {
+		config,
+		replaced: /* @__PURE__ */ new Map(),
+		ignored: Object.keys(values)
+	};
+	const { variables, replaced, ignored } = replaceDefaults(parsed.variables, values);
+	return {
+		config: {
+			...parsed,
+			variables
+		},
+		replaced,
+		ignored
+	};
+}
+/**
+* Composition configuration with start values given from above (its own item in the parent):
+* names without a dot replace the defaults of its own variables, paths with a dot go into the
+* start values of the instance they begin with. Values from above win over the instance's own.
+*/
+function compositionWithStartValues(config, values) {
+	if (!values || Object.keys(values).length === 0) return {
+		config,
+		replaced: /* @__PURE__ */ new Map(),
+		ignored: []
+	};
+	const own = {};
+	const byItem = /* @__PURE__ */ new Map();
+	for (const [path, value] of Object.entries(values)) {
+		const index = path.indexOf(".");
+		if (index === -1) {
+			own[path] = value;
+			continue;
+		}
+		const id = path.slice(0, index);
+		const entries = byItem.get(id) ?? {};
+		entries[path.slice(index + 1)] = value;
+		byItem.set(id, entries);
+	}
+	const itemIds = new Set(config.items.map((item) => item.id));
+	const { variables, replaced, ignored } = replaceDefaults(config.variables ?? [], own);
+	return {
+		config: {
+			...config,
+			...config.variables ? { variables } : {},
+			items: config.items.map((item) => {
+				const given = byItem.get(item.id);
+				return given ? {
+					...item,
+					values: {
+						...item.values,
+						...given
+					}
+				} : item;
+			})
+		},
+		replaced,
+		ignored: [...ignored, ...[...byItem.keys()].filter((id) => !itemIds.has(id)).flatMap((id) => Object.keys(byItem.get(id) ?? {}).map((rest) => `${id}.${rest}`))]
+	};
+}
+// src/composition/composition.ts
+const log$1 = createLogger("cuttleskin.composition");
+/**
+* Key of a version in `CompositionBundle.contents`: `<graphicId>@<version>` for portal
+* sources, the key itself for export sources (`"pumpe-v3"`).
+*/
+function sourceKey(source) {
+	return typeof source === "string" ? source : `${source.graphicId}@${String(source.version)}`;
+}
+/** Format name in the manifest of an exported composition. */
+const MANIFEST_FORMAT = "cuttleskin-composition";
+function isRecord(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+/** Checks the structure of a manifest; throws a `CompositionError` naming the first problem. */
+function checkManifest(value) {
+	if (!isRecord(value) || value.format !== "cuttleskin-composition") throw new CompositionError(`Not a composition manifest (format must be "${MANIFEST_FORMAT}")`);
+	if (value.version !== 1) throw new CompositionError(`Unsupported manifest version ${String(value.version)}`);
+	if (typeof value.root !== "string" || !isRecord(value.contents)) throw new CompositionError("Manifest needs \"root\" and \"contents\"");
+	for (const [key, entry] of Object.entries(value.contents)) if (!(isRecord(entry) && typeof entry.config === "string" && (entry.kind === "composition" || entry.kind === "graphic" && typeof entry.svg === "string" && (entry.assetRoot === void 0 || typeof entry.assetRoot === "string")))) throw new CompositionError(`Invalid manifest entry "${key}"`);
+	return value;
+}
+/** Thrown when a composition cannot be built: missing content, cycle or exceeded limit. */
+var CompositionError = class extends Error {
+	constructor(message) {
+		super(message);
+		this.name = "CompositionError";
+	}
+};
+const DEFAULT_MAX_DEPTH = 5;
+const DEFAULT_MAX_INSTANCES = 200;
+/** Splits `a.b.c` into `a` and `b.c`; without a separator the rest is empty. */
+function splitPath(path) {
+	const index = path.indexOf(".");
+	return index === -1 ? [path, ""] : [path.slice(0, index), path.slice(index + 1)];
+}
+function joinPath(id, rest) {
+	return `${id}.${rest}`;
+}
+/** Logs start values that matched no variable of an instance (or had the wrong type). */
+function warnIgnored(prefix, ignored) {
+	for (const name of ignored) log$1.warn(`Start value ignored, no fitting variable: ${prefix ? joinPath(prefix, name) : name}`);
+}
+/**
+* Places the host of an instance at its box in stage units, rotated around the center; then
+* applies what the composition's variables do to it (matrix in stage units, opacity).
+*/
+function applyBox(host, item, effect) {
+	host.style.width = `${String(item.width)}px`;
+	host.style.height = `${String(item.height)}px`;
+	if (isIdentity(effect.matrix)) {
+		host.style.left = `${String(item.x)}px`;
+		host.style.top = `${String(item.y)}px`;
+		host.style.removeProperty("transform-origin");
+		host.style.transform = `rotate(${String(item.rotation)}deg)`;
+	} else {
+		const { a, b, c, d, e, f } = effect.matrix;
+		const halfWidth = item.width / 2;
+		const halfHeight = item.height / 2;
+		host.style.left = "0px";
+		host.style.top = "0px";
+		host.style.transformOrigin = "0 0";
+		host.style.transform = [
+			`matrix(${[
+				a,
+				b,
+				c,
+				d,
+				e,
+				f
+			].map(String).join(", ")})`,
+			`translate(${String(item.x + halfWidth)}px, ${String(item.y + halfHeight)}px)`,
+			`rotate(${String(item.rotation)}deg)`,
+			`translate(${String(-halfWidth)}px, ${String(-halfHeight)}px)`
+		].join(" ");
+	}
+	if (effect.opacity === 1) host.style.removeProperty("opacity");
+	else host.style.opacity = String(effect.opacity);
+	if (effect.opacity <= 0) host.style.visibility = "hidden";
+	else host.style.removeProperty("visibility");
+}
+/**
+* Graphics and other compositions placed on a stage of fixed logical size, which is scaled
+* proportionally into the container. Every item is shown in its own shadow root, so that
+* equal IDs, gradients and styles of different graphics do not interfere. Variables and
+* events are addressed by path: the instance IDs from the root down, then the variable or
+* element name (`station1.pump2.speed`).
+*/
+var Composition = class Composition extends Observable {
+	container;
+	/**
+	* Visible area of the stage: zooming and panning like for a graphic, in stage coordinates.
+	* Events come as `view.zoomChange` and `view.viewportChange`.
+	*/
+	view;
+	/**
+	* Whether the stage is fitted into the container on every load and whenever the container is
+	* resized (default). Switch it off to keep a zoom level chosen by the user.
+	*/
+	autoFit = true;
+	#options;
+	#stage;
+	#resize;
+	#config = null;
+	/** Defaults of the own variables that start values from above replaced. */
+	#replaced = /* @__PURE__ */ new Map();
+	#instances = /* @__PURE__ */ new Map();
+	#fitPadding = 0;
+	/** The composition's own variables and transformations of instances, if it has any. */
+	#motion = null;
+	/** Replaces the content of `container`. `parent` is used for nested compositions. */
+	constructor(container, options = {}, parent) {
+		super(parent);
+		this.container = container;
+		this.#options = options;
+		const document = container.ownerDocument;
+		this.#stage = document.createElement("div");
+		this.#stage.className = "cuttleskin-stage";
+		this.#stage.style.cssText = "position:absolute;left:0;top:0;transform-origin:0 0;";
+		if (getComputedStyle(container).position === "static") container.style.position = "relative";
+		container.style.overflow = "hidden";
+		container.replaceChildren(this.#stage);
+		this.view = new View(this.#surface(), this);
+		this.#resize = new ResizeObserver(() => {
+			if (this.autoFit) this.fit();
+		});
+		this.#resize.observe(container);
+	}
+	/** The stage as surface of the view: the viewport becomes a CSS transform of the stage. */
+	#surface() {
+		return {
+			container: this.container,
+			viewSize: () => ({
+				width: this.container.clientWidth,
+				height: this.container.clientHeight
+			}),
+			contentBounds: () => {
+				const size = this.#config?.stage;
+				return {
+					x: 0,
+					y: 0,
+					width: size?.width ?? 0,
+					height: size?.height ?? 0
+				};
+			},
+			show: (viewport) => {
+				this.#show(viewport);
+			}
+		};
+	}
+	#show({ x, y, zoomLevel }) {
+		const left = String(-x * zoomLevel || 0);
+		const top = String(-y * zoomLevel || 0);
+		this.#stage.style.transform = `translate(${left}px, ${top}px) scale(${String(zoomLevel)})`;
+	}
+	/** The loaded configuration of this composition (not of nested ones). */
+	get config() {
+		return this.#config;
+	}
+	/**
+	* Shows the composition `bundle.root` with everything it contains. Invalid entries of the
+	* configurations are skipped and returned as issues, with the instance path in front.
+	* Throws a `CompositionError` (and emits `error`) for missing content, cycles and exceeded
+	* limits; then nothing is shown.
+	*/
+	load(bundle) {
+		const context = {
+			bundle,
+			maxDepth: this.#options.maxDepth ?? DEFAULT_MAX_DEPTH,
+			maxInstances: this.#options.maxInstances ?? DEFAULT_MAX_INSTANCES,
+			instances: 0,
+			issues: []
+		};
+		try {
+			this.build(bundle.root, [], context, "");
+			this.emit("ready");
+			return context.issues;
+		} catch (error) {
+			this.clear();
+			log$1.error("Error building composition", error);
+			this.emit("error", error);
+			throw error;
+		}
+	}
+	/**
+	* Loads an exported composition: reads the manifest (`<name>.composition.json`), fetches all
+	* files it lists in parallel, relative to the manifest, and shows the root like `load`.
+	* Images of each graphic are resolved against its `assetRoot`, also relative to the manifest.
+	*/
+	async loadUrl(manifestUrl) {
+		let bundle;
+		try {
+			const base = new URL(manifestUrl, this.container.ownerDocument.baseURI);
+			const manifest = checkManifest(JSON.parse(await fetchText(base)));
+			const url = (path) => new URL(path, base).href;
+			const entries = await Promise.all(Object.entries(manifest.contents).map(async ([key, entry]) => {
+				if (entry.kind === "composition") return [key, {
+					kind: "composition",
+					config: await fetchText(url(entry.config))
+				}];
+				const [svg, config] = await Promise.all([fetchText(url(entry.svg)), fetchText(url(entry.config))]);
+				return [key, {
+					kind: "graphic",
+					svg,
+					config,
+					...entry.assetRoot === void 0 ? {} : { assetRoot: url(entry.assetRoot) }
+				}];
+			}));
+			bundle = {
+				root: manifest.root,
+				contents: Object.fromEntries(entries)
+			};
+		} catch (error) {
+			log$1.error("Could not load composition files", error);
+			this.emit("error", error);
+			throw error;
+		}
+		return this.load(bundle);
+	}
+	/**
+	* Builds this composition from the content `key`. `ancestors` are the keys of the
+	* compositions above it (cycle check), `prefix` its path for issues, `startValues` those of
+	* its item in the parent. Internal: used by `load` and by the parent of a nested composition.
+	*/
+	build(key, ancestors, context, prefix, startValues) {
+		if (ancestors.includes(key)) throw new CompositionError(`Cycle: ${[...ancestors, key].join(" → ")}`);
+		if (ancestors.length + 1 > context.maxDepth) throw new CompositionError(`Composition nested deeper than ${String(context.maxDepth)} levels at ${prefix || "root"}`);
+		const content = context.bundle.contents[key];
+		if (!content) throw new CompositionError(`Missing content ${key}`);
+		if (content.kind !== "composition") throw new CompositionError(`${key} is a graphic, not a composition`);
+		const { config: stored, issues } = parseCompositionConfig(typeof content.config === "string" ? JSON.parse(content.config) : content.config);
+		for (const issue of issues) context.issues.push({
+			...issue,
+			path: prefix ? joinPath(prefix, issue.path) : issue.path
+		});
+		const { config, replaced, ignored } = compositionWithStartValues(stored, startValues);
+		warnIgnored(prefix, ignored);
+		this.clear();
+		this.#config = config;
+		this.#replaced = replaced;
+		this.#stage.style.width = `${String(config.stage.width)}px`;
+		this.#stage.style.height = `${String(config.stage.height)}px`;
+		for (const item of config.items) {
+			const path = prefix ? joinPath(prefix, item.id) : item.id;
+			this.#instances.set(item.id, this.#createInstance(item, [...ancestors, key], context, path));
+		}
+		if (config.variables?.length || config.transformations?.length) this.#motion = new InstanceMotion(this.#stage, config, (id, effect) => {
+			this.#applyEffect(id, effect);
+		}, (name, value, formatted) => {
+			this.emit("variable.change", name, value, formatted);
+		});
+		this.view.resize();
+		if (this.autoFit) this.fit();
+	}
+	/**
+	* Scales the stage into the container, keeping its aspect ratio, and centers it;
+	* `padding` in stage units on each side. Without `padding`, the last one given is used
+	* (initially 0), also when fitting again on resizes.
+	*/
+	fit(padding) {
+		if (padding !== void 0) this.#fitPadding = padding;
+		if (!this.#config) return;
+		const { clientWidth: width, clientHeight: height } = this.container;
+		if (width === 0 || height === 0) return;
+		this.view.zoomToFit(this.#fitPadding);
+		this.#show(this.view.viewport);
+	}
+	/**
+	* Moves, resizes or rotates an instance of this composition without rebuilding anything,
+	* e.g. while it is dragged in an editor. The content is fitted into the new box. Returns
+	* `false` for an unknown instance.
+	*/
+	place(id, box) {
+		const instance = this.#instances.get(id);
+		const config = this.#config;
+		if (!instance || !config) return false;
+		const item = {
+			...instance.item,
+			...box
+		};
+		this.#instances.set(id, {
+			...instance,
+			item
+		});
+		this.#config = {
+			...config,
+			items: config.items.map((entry) => entry.id === id ? item : entry)
+		};
+		applyBox(instance.host, item, instance.effect);
+		this.#motion?.place(id, item);
+		if (instance.content instanceof Graphic) instance.content.view.zoomToFit();
+		return true;
+	}
+	/** The graphic or nested composition of an instance of this composition. */
+	instance(id) {
+		return this.#instances.get(id)?.content;
+	}
+	/**
+	* Sets a variable by path: of the composition itself without a dot (`position`), of an
+	* instance with its ID in front (`pump1.speed`, nested `station1.pump2.speed`).
+	*/
+	setValue(path, value, formattedValue) {
+		const [id, rest] = splitPath(path);
+		if (!rest) {
+			if (this.#motion?.variables.has(path)) this.#motion.setValue(path, value, formattedValue);
+			else log$1.warn(`Unknown variable path: ${path}`);
+			return;
+		}
+		const content = this.#instances.get(id)?.content;
+		if (!content) {
+			log$1.warn(`Unknown variable path: ${path}`);
+			return;
+		}
+		content.setValue(rest, value, formattedValue);
+	}
+	/** Value of a variable by path; `undefined` for unknown paths. */
+	getValue(path) {
+		const [id, rest] = splitPath(path);
+		if (!rest) return this.#motion?.getValue(path);
+		const content = this.#instances.get(id)?.content;
+		return content ? content.getValue(rest) : void 0;
+	}
+	/**
+	* All variables with their paths: first the composition's own, then those of the instances
+	* in drawing order.
+	*/
+	variables() {
+		const contentDefault = (replaced, config) => replaced.has(config.name) ? replaced.get(config.name) : config.defaultValue;
+		const result = (this.#config?.variables ?? []).map((config) => ({
+			path: config.name,
+			instance: this,
+			name: config.name,
+			config,
+			contentDefault: contentDefault(this.#replaced, config)
+		}));
+		for (const [id, { content, replaced }] of this.#instances) if (content instanceof Composition) for (const variable of content.variables()) result.push({
+			...variable,
+			path: joinPath(id, variable.path)
+		});
+		else for (const config of content.config.variables) result.push({
+			path: joinPath(id, config.name),
+			instance: content,
+			name: config.name,
+			config,
+			contentDefault: contentDefault(replaced, config)
+		});
+		return result;
+	}
+	/**
+	* What the composition's variables currently do to an instance, in stage units; no change
+	* without variables. Used e.g. when rastering.
+	*/
+	effectOf(id) {
+		return this.#instances.get(id)?.effect ?? NO_EFFECT;
+	}
+	/** Removes all instances; the stage stays empty until the next `load`. */
+	clear() {
+		this.#motion?.destroy();
+		this.#motion = null;
+		for (const { content, host } of this.#instances.values()) {
+			content.destroy();
+			host.remove();
+		}
+		this.#instances = /* @__PURE__ */ new Map();
+		this.#config = null;
+		this.#replaced = /* @__PURE__ */ new Map();
+	}
+	#applyEffect(id, effect) {
+		const instance = this.#instances.get(id);
+		if (!instance) return;
+		this.#instances.set(id, {
+			...instance,
+			effect
+		});
+		applyBox(instance.host, instance.item, effect);
+		this.emit("instance.effect", id, effect);
+	}
+	destroy() {
+		this.clear();
+		this.#resize.disconnect();
+		this.view.destroy();
+		this.#stage.remove();
+		super.destroy();
+	}
+	/** Box of an item on the stage with its own shadow root, and what the item shows in it. */
+	#createInstance(item, ancestors, context, path) {
+		const key = sourceKey(item.source);
+		const content = context.bundle.contents[key];
+		if (!content) throw new CompositionError(`Missing content ${key} for ${path}`);
+		const document = this.container.ownerDocument;
+		const host = document.createElement("div");
+		host.dataset.instance = item.id;
+		host.style.position = "absolute";
+		applyBox(host, item, NO_EFFECT);
+		this.#stage.append(host);
+		const shadow = host.attachShadow({ mode: "open" });
+		const box = document.createElement("div");
+		box.style.cssText = "width:100%;height:100%;";
+		shadow.append(box);
+		if (content.kind === "composition") {
+			const nested = new Composition(box, this.#options, { bubble: (event, args) => {
+				this.#forward(item.id, event, args);
+			} });
+			nested.build(key, ancestors, context, path, item.values);
+			return {
+				item,
+				host,
+				content: nested,
+				effect: NO_EFFECT,
+				replaced: /* @__PURE__ */ new Map()
+			};
+		}
+		context.instances += 1;
+		if (context.instances > context.maxInstances) throw new CompositionError(`More than ${String(context.maxInstances)} graphics in the composition`);
+		const graphic = new Graphic(box);
+		if (content.assetRoot !== void 0) graphic.setAssetRoot(content.assetRoot);
+		if (content.assetUrls) graphic.setAssetUrls(content.assetUrls);
+		const started = graphicWithStartValues(content.config, item.values);
+		warnIgnored(path, started.ignored);
+		const issues = graphic.load(content.svg, started.config);
+		for (const issue of issues) context.issues.push({
+			...issue,
+			path: joinPath(path, issue.path || "config")
+		});
+		graphic.view.zoomToFit();
+		this.#connectGraphic(item.id, graphic);
+		return {
+			item,
+			host,
+			content: graphic,
+			effect: NO_EFFECT,
+			replaced: started.replaced
+		};
+	}
+	/** Re-emits element events and variable changes of a graphic with the instance path. */
+	#connectGraphic(id, graphic) {
+		const events = new Set(graphic.config.elements?.flatMap((element) => element.events ?? []));
+		for (const event of events) graphic.on(`element.${event}`, (name, ...rest) => {
+			this.emit(`element.${event}`, joinPath(id, String(name)), ...rest);
+		});
+		graphic.on("variable.change", (variable, value, formatted) => {
+			const name = variable.name;
+			this.emit("variable.change", joinPath(id, name), value, String(formatted));
+		});
+	}
+	/** Re-emits an event of a nested composition with this instance in front of its path. */
+	#forward(id, event, args) {
+		if (!event.startsWith("element.") && event !== "variable.change") return;
+		const [path, ...rest] = args;
+		this.emit(event, joinPath(id, String(path)), ...rest);
+	}
+};
+/** Creates an empty composition in `container`; fill it with `load`. */
+function createComposition(container, options) {
+	return new Composition(container, options);
+}
+// src/raster/rasterize.ts
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+const log = createLogger("cuttleskin.raster");
+/** Reads a blob as data URL. */
+function toDataUrl(blob) {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			resolve(typeof reader.result === "string" ? reader.result : "");
+		};
+		reader.onerror = () => {
+			reject(reader.error ?? /* @__PURE__ */ new Error("Could not read blob"));
+		};
+		reader.readAsDataURL(blob);
+	});
+}
+/** Fetches a URL as data URL; `null` (with a warning) if it cannot be loaded. */
+async function fetchDataUrl(url) {
+	try {
+		const response = await fetch(url);
+		if (!response.ok) throw new Error(`${String(response.status)} ${response.statusText}`);
+		return await toDataUrl(await response.blob());
+	} catch (error) {
+		log.warn(`Could not embed ${url} for rastering`, error);
+		return null;
+	}
+}
+/**
+* Embeds the images of `svg` as data URLs. An SVG shown as image may not load other files, so
+* referenced images would stay empty otherwise.
+*/
+async function inlineImages(svg) {
+	const images = [...svg.querySelectorAll("image, feImage")];
+	await Promise.all(images.map(async (image) => {
+		for (const [namespace, name] of [[null, "href"], [XLINK_NS, "href"]]) {
+			const url = image.getAttributeNS(namespace, name);
+			if (!url || url.startsWith("data:") || url.startsWith("#")) continue;
+			const dataUrl = await fetchDataUrl(new URL(url, document.baseURI).href);
+			if (dataUrl) image.setAttributeNS(namespace, namespace ? "xlink:href" : "href", dataUrl);
+		}
+	}));
+}
+/** `url(...)` references inside a CSS text, with optional quotes. */
+const CSS_URL = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g;
+/** `@font-face { ... }` rules inside a CSS text. */
+const FONT_FACE = /@font-face\s*\{[^}]*\}/gi;
+/**
+* Embeds the font files of the `@font-face` rules in the `<style>` elements of `svg` as data
+* URLs. Graphics bring their fonts only this way; fonts of the surrounding page are not part
+* of the graphic and are not considered.
+*/
+async function inlineFonts(svg) {
+	for (const style of svg.querySelectorAll("style")) {
+		const css = style.textContent;
+		const urls = /* @__PURE__ */ new Set();
+		for (const [rule] of css.matchAll(FONT_FACE)) for (const [, , url = ""] of rule.matchAll(CSS_URL)) if (!url.startsWith("data:")) urls.add(url);
+		if (urls.size === 0) continue;
+		const embedded = /* @__PURE__ */ new Map();
+		await Promise.all([...urls].map(async (url) => {
+			const dataUrl = await fetchDataUrl(new URL(url, document.baseURI).href);
+			if (dataUrl) embedded.set(url, dataUrl);
+		}));
+		style.textContent = css.replace(FONT_FACE, (rule) => rule.replace(CSS_URL, (match, _quote, url) => {
+			const dataUrl = embedded.get(url);
+			return dataUrl ? `url("${dataUrl}")` : match;
+		}));
+	}
+}
+/**
+* Standalone copy of the content of a graphic: a new `<svg>` with the declared bounds as
+* `viewBox` and the given pixel size, holding copies of the current elements, i.e. with all
+* values the runtime has set. Images and fonts are embedded.
+*/
+async function standaloneSvg(graphic, width, height) {
+	const { x, y, width: boundsWidth, height: boundsHeight } = graphic.document.contentBounds();
+	const layer = graphic.document.contentLayer;
+	const svg = document.createElementNS(SVG_NS, "svg");
+	svg.setAttribute("xmlns", SVG_NS);
+	svg.setAttribute("xmlns:xlink", XLINK_NS);
+	svg.setAttribute("viewBox", `${String(x)} ${String(y)} ${String(boundsWidth)} ${String(boundsHeight)}`);
+	svg.setAttribute("width", String(width));
+	svg.setAttribute("height", String(height));
+	svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+	if (layer.style.imageRendering) svg.style.imageRendering = layer.style.imageRendering;
+	for (const child of layer.childNodes) svg.append(child.cloneNode(true));
+	await Promise.all([inlineImages(svg), inlineFonts(svg)]);
+	return new XMLSerializer().serializeToString(svg);
+}
+/** Loads SVG text as image, ready to be drawn on a canvas. */
+async function loadImage(svgText) {
+	const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+	try {
+		const image = new Image();
+		image.src = url;
+		await image.decode();
+		return image;
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+}
+/** Canvas of the given size, optionally filled with a background. */
+function createCanvas(width, height, background) {
+	const canvas = document.createElement("canvas");
+	canvas.width = width;
+	canvas.height = height;
+	const context = canvas.getContext("2d");
+	if (!context) throw new Error("Canvas 2D is not available");
+	if (background) {
+		context.fillStyle = background;
+		context.fillRect(0, 0, width, height);
+	}
+	return [canvas, context];
+}
+function toBlob(canvas, options) {
+	return new Promise((resolve, reject) => {
+		canvas.toBlob((blob) => {
+			if (blob) resolve(blob);
+			else reject(/* @__PURE__ */ new Error("The canvas could not be encoded"));
+		}, options.type ?? "image/webp", options.quality ?? .85);
+	});
+}
+/** Height for `width` that keeps the aspect ratio of `bounds`, at least one pixel. */
+function heightFor(width, bounds) {
+	return Math.max(1, Math.round(width * bounds.height / bounds.width));
+}
+/** Draws a graphic fitted into `box` (canvas pixels). */
+async function drawGraphic(context, graphic, box) {
+	const image = await loadImage(await standaloneSvg(graphic, Math.max(1, Math.round(box.width)), Math.max(1, Math.round(box.height))));
+	context.drawImage(image, box.x, box.y, box.width, box.height);
+}
+/**
+* Draws a composition into `box` (canvas pixels): its stage is fitted and centered like in
+* the container, then every item is drawn at its place and rotation, nested compositions
+* recursively. Items are drawn in their order, so later ones lie on top.
+*/
+async function drawComposition(context, composition, box) {
+	const config = composition.config;
+	if (!config) return;
+	const scale = Math.min(box.width / config.stage.width, box.height / config.stage.height);
+	const offsetX = box.x + (box.width - config.stage.width * scale) / 2;
+	const offsetY = box.y + (box.height - config.stage.height * scale) / 2;
+	for (const item of config.items) {
+		const content = composition.instance(item.id);
+		if (!content) continue;
+		const { matrix, opacity } = composition.effectOf(item.id);
+		if (opacity <= 0) continue;
+		const width = item.width * scale;
+		const height = item.height * scale;
+		context.save();
+		context.globalAlpha *= opacity;
+		context.translate(offsetX, offsetY);
+		context.scale(scale, scale);
+		context.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+		context.scale(1 / scale, 1 / scale);
+		context.translate(item.x * scale + width / 2, item.y * scale + height / 2);
+		context.rotate(item.rotation * Math.PI / 180);
+		const itemBox = {
+			x: -width / 2,
+			y: -height / 2,
+			width,
+			height
+		};
+		if (content instanceof Composition) await drawComposition(context, content, itemBox);
+		else await drawGraphic(context, content, itemBox);
+		context.restore();
+	}
+}
+/**
+* Bitmap of a graphic in its current state: every value the runtime has set (rotations,
+* colors, texts) is visible. The declared bounds of the graphic are drawn at `options.width`
+* pixels; images and `@font-face` fonts of the SVG are embedded first.
+*/
+async function rasterizeGraphic(graphic, options) {
+	const width = Math.round(options.width);
+	const height = heightFor(width, graphic.document.contentBounds());
+	const [canvas, context] = createCanvas(width, height, options.background);
+	await drawGraphic(context, graphic, {
+		x: 0,
+		y: 0,
+		width,
+		height
+	});
+	return toBlob(canvas, options);
+}
+/**
+* Bitmap of a composition in its current state, with the aspect ratio of its stage. Every
+* graphic is rastered on its own and drawn at its place and rotation.
+*/
+async function rasterizeComposition(composition, options) {
+	const stage = composition.config?.stage;
+	if (!stage) throw new Error("The composition is not loaded");
+	const width = Math.round(options.width);
+	const height = heightFor(width, stage);
+	const [canvas, context] = createCanvas(width, height, options.background);
+	await drawComposition(context, composition, {
+		x: 0,
+		y: 0,
+		width,
+		height
+	});
+	return toBlob(canvas, options);
+}
+export { ANCHOR_NAMES, AUTO_TIME_ZONE, CHART_VARIABLE_TYPES, COMPOSITION_TRANSFORMATION_TYPES, Chart, Composition, CompositionError, ConfigError, DEFAULT_SETTINGS, DomObservable, EASINGS, EASING_NAMES, ElementState, Graphic, GraphicDocument, IDENTITY_MATRIX, IMAGE_RENDERINGS, INSTANCE_ID_PATTERN, MANIFEST_FORMAT, MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL, MODES, Observable, PATH_SEPARATOR, PointerControl, RANGE_ENDS, Runtime, RuntimeElement, Scheduler, TRANSFORMATION_AXES, TRANSFORMATION_TYPES, Transformation, VARIABLE_TYPES, Variable, View, Viewport, animate, assert, assetName, boxPosition, combinedBoundingBox, convertValue, create, createAccessor, createAssetResolver, createComposition, createFrames, createLogger, createTransformType, createTransformationModel, createTranslation, createVariableModel, discreteUpdater, documentSurface, domainDefault, fetchText, formatColor, formatTickValue, formatValue, fromWallClock, getTimeZone, hasAxis, interpolateColor, interpolateCssColor, interpolateDiscrete, interpolateNumber, interpolatePoint, isChartComplete, isChartVariable, isChartVariableType, isEasingName, isIdentity, isLogLevelEnabled, isRangeEnd, isSafeUrl, lineValueAt, loadGraphicConfig, mapping, normalizeSeries, normalizeXy, onTimeZoneChange, parseColor, parseCompositionConfig, parseGraphicConfig, parseGraphicConfigJson, parseGraphicConfigStrict, parseTime, rasterizeComposition, rasterizeGraphic, resolveEasing, resolveFramePosition, resolveSettings, resolveTimeZone, sanitizeSvg, sanitizeValue, screenBBox, seriesRuns, setLogLevel, setTimeZone, sourceKey, timeScale, toWallClock, totalMatrix, transition, transitionUpdater, upgradeGraphicConfig, valueFraction, valueScale };

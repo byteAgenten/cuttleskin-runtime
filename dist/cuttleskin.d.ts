@@ -13,15 +13,50 @@ export declare const DEFAULT_SETTINGS: Settings;
 export declare function resolveSettings(overrides?: Partial<Settings>): Settings;
 export declare const EASING_NAMES: readonly ["step", "linear", "easein", "easeout", "easeinout", "backin", "backout", "elastic", "bounce", "easeoutqart"];
 export type EasingName = (typeof EASING_NAMES)[number];
-export declare const VARIABLE_TYPES: readonly ["number", "boolean", "text"];
+export declare const VARIABLE_TYPES: readonly ["number", "boolean", "text", "series", "xy"];
 export type VariableType = (typeof VARIABLE_TYPES)[number];
+/** Variable types whose values are lists of points; they feed charts, not transformations. */
+export type ChartVariableType = 'series' | 'xy';
+export declare const CHART_VARIABLE_TYPES: readonly ChartVariableType[];
+/** Whether values of the type are lists of points for charts (`series`, `xy`). */
+export declare function isChartVariableType(type: VariableType): type is ChartVariableType;
+/** Variable types whose values are single values, i.e. all types that drive transformations. */
+export type ScalarVariableType = Exclude<VariableType, ChartVariableType>;
+/** One point of a series: time in milliseconds since 1970 and value; `null` marks a gap. */
+export interface SeriesPoint {
+  readonly t: number;
+  readonly v: number | null;
+}
+/**
+ * Value of a `series` variable: points sorted by time (each time once) and the optional time
+ * range of the time axis, in milliseconds since 1970. Without `from`/`to` the axis spans the
+ * points.
+ */
+export interface SeriesValue {
+  readonly from?: number;
+  readonly to?: number;
+  readonly points: readonly SeriesPoint[];
+}
+/** One point of an x/y curve: position on the x axis and value; `null` marks a gap. */
+export interface XyPoint {
+  readonly x: number;
+  readonly v: number | null;
+}
+/** Value of an `xy` variable: points sorted by x (each x once), e.g. power over speed. */
+export interface XyValue {
+  readonly points: readonly XyPoint[];
+}
 /** Maps each variable type to the JavaScript type of its values. */
 export interface VariableValueByType {
   number: number;
   boolean: boolean;
   text: string;
+  series: SeriesValue;
+  xy: XyValue;
 }
 export type VariableValue = VariableValueByType[VariableType];
+/** Value of a variable of a scalar type (number, boolean, text). */
+export type ScalarValue = VariableValueByType[ScalarVariableType];
 /** Reserved frame names generated from the variable domain. */
 /** Positions at the ends of a number variable's range; frames there follow range changes. */
 export declare const RANGE_ENDS: {
@@ -34,7 +69,7 @@ export type RangeEnd = (typeof RANGE_ENDS)[keyof typeof RANGE_ENDS];
  * number variables (see `RangeEnd`), `false`/`true` for boolean variables, the text for text
  * variables.
  */
-export type FramePosition = VariableValue;
+export type FramePosition = ScalarValue;
 /** Properties shared by all variable configurations. */
 interface VariableConfigBase<T extends VariableType> {
   readonly name: string;
@@ -48,7 +83,24 @@ export interface NumberVariableConfig extends VariableConfigBase<'number'> {
 }
 export type BooleanVariableConfig = VariableConfigBase<'boolean'>;
 export type TextVariableConfig = VariableConfigBase<'text'>;
-export type VariableConfig = NumberVariableConfig | BooleanVariableConfig | TextVariableConfig;
+/**
+ * Time series, shown by charts (see `ChartConfig`). The value always comes complete from
+ * outside; `defaultValue` serves as sample data. Series variables drive no transformations.
+ */
+export type SeriesVariableConfig = VariableConfigBase<'series'>;
+/**
+ * Curve over a numeric x axis instead of time (e.g. engine power over speed), shown by charts
+ * with an `xAxis`. Like `series`, the value comes complete from outside and drives no
+ * transformations.
+ */
+export type XyVariableConfig = VariableConfigBase<'xy'>;
+export type VariableConfig = NumberVariableConfig | BooleanVariableConfig | TextVariableConfig | SeriesVariableConfig | XyVariableConfig;
+/** Variable configuration of a chart type, see `ChartVariableType`. */
+export type ChartVariableConfig = SeriesVariableConfig | XyVariableConfig;
+/** Variable configuration of a scalar type, see `ScalarVariableType`. */
+export type ScalarVariableConfig = Exclude<VariableConfig, ChartVariableConfig>;
+/** Whether the variable feeds charts (`series`, `xy`) rather than transformations. */
+export declare function isChartVariable(variable: VariableConfig): variable is ChartVariableConfig;
 /**
  * Value a transformation takes at a position of its variable. Between the frames of a number
  * variable the runtime interpolates; boolean and text variables switch to the frame located
@@ -72,6 +124,11 @@ export interface TransitionConfig {
 }
 export declare const TRANSFORMATION_TYPES: readonly ["translate", "rotate", "scale", "text", "image-url", "opacity", "fill-color", "stroke-color", "stroke-width", "motion-path"];
 export type TransformationType = (typeof TRANSFORMATION_TYPES)[number];
+export declare const TRANSFORMATION_AXES: readonly ["x", "y"];
+/** Single axis that a `translate` or `scale` transformation changes, see `axis`. */
+export type TransformationAxis = (typeof TRANSFORMATION_AXES)[number];
+/** Whether a transformation of `type` can be restricted to one axis. */
+export declare function hasAxis(type: TransformationType): type is 'translate' | 'scale';
 export declare const ANCHOR_NAMES: readonly ["center", "top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"];
 /** Named reference point on an element's bounding box. */
 export type AnchorName = (typeof ANCHOR_NAMES)[number];
@@ -109,6 +166,12 @@ export interface TransformationConfig<V = unknown> {
    * drawn facing right (positive x axis); default `false`.
    */
   readonly orient?: boolean;
+  /**
+   * `translate` and `scale` only: the transformation changes just this axis, and frame values
+   * and `default` are single numbers instead of `{ x, y }`. Without it both axes change, e.g.
+   * for a diagonal move. So two variables can drive x and y of one element independently.
+   */
+  readonly axis?: TransformationAxis;
   /** Further type specific options. */
   readonly [option: string]: unknown;
 }
@@ -125,10 +188,73 @@ export interface ElementConfig {
   /** DOM events forwarded to the graphic as `element.<event>`. */
   readonly events?: readonly string[];
 }
+/** Time zone value meaning: the one set by the application, else the one of the device. */
+export declare const AUTO_TIME_ZONE = "auto";
+/**
+ * Ticks of one chart axis. The runtime copies the drawn templates (groups of tick line, optional
+ * label and optional grid line) for every tick; the templates themselves are hidden.
+ */
+export interface ChartAxisConfig {
+  /** ID of the template of labeled ticks. Its first `<tspan>` or `<text>` receives the label. */
+  readonly majorTick?: string;
+  /** ID of the template of the ticks between two major ticks. */
+  readonly minorTick?: string;
+  /** Most major ticks on the axis; default 6. */
+  readonly maxTicks?: number;
+}
+export interface ChartValueAxisConfig extends ChartAxisConfig {
+  /** Fixed lower end; without it the runtime takes it from the data, rounded to a nice value. */
+  readonly minimum?: number;
+  /** Fixed upper end; without it the runtime takes it from the data, rounded to a nice value. */
+  readonly maximum?: number;
+}
+export interface ChartTimeAxisConfig extends ChartAxisConfig {
+  /**
+   * IANA name such as `Europe/Berlin`, or `auto` (default): the time zone set by the application
+   * through the runtime, else the time zone of the device.
+   */
+  readonly timeZone?: string;
+}
+/**
+ * A chart drawn in the SVG. The configuration only assigns roles to drawn elements; the runtime
+ * adapts them to the data of a `series` variable (time axis) or an `xy` variable (numeric x
+ * axis) without changing their look. Only `variable` is required: an unfinished chart (e.g. while
+ * the editor assigns the roles) is valid and draws nothing until it has a plot area and a line
+ * or an area.
+ */
+export interface ChartConfig {
+  readonly name?: string;
+  /** Name of the `series` or `xy` variable. */
+  readonly variable: string;
+  /** ID of a `<rect>` whose bounds are the plot area: left/right = time or x, bottom/top = values. */
+  readonly plot?: string;
+  /** ID of the `<path>` or `<polyline>` of the data line; `d` or `points` is rewritten. */
+  readonly series?: string;
+  /** ID of a `<path>` for the area below the line, closed to the bottom of the plot area. */
+  readonly area?: string;
+  /** Time axis of a `series` chart. */
+  readonly timeAxis?: ChartTimeAxisConfig;
+  /** Numeric x axis of an `xy` chart; like the value axis with optional fixed ends. */
+  readonly xAxis?: ChartValueAxisConfig;
+  readonly valueAxis?: ChartValueAxisConfig;
+  /**
+   * ID of a drawn marker (e.g. a dot) moved to the current point: its bounding box center is
+   * placed there. Without `pointX`/`pointValue` that is the last point of the data.
+   */
+  readonly point?: string;
+  /** Number variable with the x of the point (`xy` charts only); the value follows the line. */
+  readonly pointX?: string;
+  /** Number variable with the value of the point; else the line's value at its x. */
+  readonly pointValue?: string;
+  /** IDs of drawn example elements (e.g. example ticks) that are hidden while the chart runs. */
+  readonly placeholders?: readonly string[];
+}
 /** Root of `cuttleskin.config.json`. */
 export interface GraphicConfig {
   readonly variables: readonly VariableConfig[];
   readonly transformations: readonly TransformationConfig[];
+  /** Charts drawn in the SVG, see `ChartConfig`. */
+  readonly charts?: readonly ChartConfig[];
   readonly elements?: readonly ElementConfig[];
   /** Settings overrides stored with the graphic. */
   readonly settings?: Partial<Settings>;
@@ -139,7 +265,7 @@ export declare function isRangeEnd(at: FramePosition): at is (typeof RANGE_ENDS)
  * Variable value at which a frame is located: `$min`/`$max` resolve to the range of a number
  * variable, all other positions are values of the variable already.
  */
-export declare function resolveFramePosition(variable: VariableConfig, at: FramePosition): VariableValue;
+export declare function resolveFramePosition(variable: VariableConfig, at: FramePosition): ScalarValue;
 /** Values inserted into the translated text of an issue. */
 type IssueParams = Readonly<Record<string, string | number>>;
 /** Problem found while parsing a configuration. */
@@ -195,6 +321,122 @@ export declare function upgradeGraphicConfig(input: unknown): unknown;
  * Whitespace and control characters are ignored like browsers do (`java\tscript:`).
  */
 export declare function isSafeUrl(value: string): boolean;
+/** Time as milliseconds since 1970: from a finite number or an ISO 8601 text; else `undefined`. */
+export declare function parseTime(value: unknown): number | undefined;
+/**
+ * Normalizes external series data: either a list of points `{ t, v }` or an object
+ * `{ from?, to?, points }`. Times are ISO 8601 texts or milliseconds since 1970; `v` is a number
+ * or `null` (a gap).
+ *
+ * - Points are sorted by time; for duplicate times the last value wins.
+ * - Points without a valid time or with a value that is neither a number nor `null` are skipped.
+ * - `from`/`to` that are invalid, or do not form a range with `from` before `to`, are ignored.
+ *
+ * Returns `null` if the input is neither a list nor an object with a `points` list.
+ */
+export declare function normalizeSeries(input: unknown): SeriesValue | null;
+/**
+ * Normalizes external x/y data: either a list of points `{ x, v }` or an object `{ points }`.
+ * `x` is a number (also as text), `v` a number or `null` (a gap).
+ *
+ * - Points are sorted by x; for duplicate x the last value wins.
+ * - Points without a valid x or with a value that is neither a number nor `null` are skipped.
+ *
+ * Returns `null` if the input is neither a list nor an object with a `points` list.
+ */
+export declare function normalizeXy(input: unknown): XyValue | null;
+/**
+ * Configuration of a composition: a stage of fixed logical size on which graphics and other
+ * compositions are placed as items. Each item has its own instance ID, which prefixes the
+ * variables and events of what it shows (`pump1.speed`, nested `station1.pump2.speed`).
+ */
+export interface CompositionConfig {
+  readonly stage: CompositionStage;
+  /** Items in drawing order: the first is at the bottom, the last on top. */
+  readonly items: readonly CompositionItem[];
+  /**
+   * Variables of the composition itself, addressed without a dot (`position`), unlike the
+   * variables of its instances (`pump1.speed`). Same format as in graphics.
+   */
+  readonly variables?: readonly VariableConfig[];
+  /**
+   * Transformations of whole instances by the composition's variables, in the format of graphic
+   * transformations: `element` names an instance ID, `motion-path` follows one of `paths`.
+   * Only `COMPOSITION_TRANSFORMATION_TYPES` are allowed. Unlike in graphics, `translate` gives
+   * the position of the instance's top left corner on the stage, not an offset; with `axis`
+   * only on that axis, the other one comes from the item's box.
+   */
+  readonly transformations?: readonly TransformationConfig[];
+  /** Paths in stage coordinates that instances can follow (`motion-path`). */
+  readonly paths?: readonly CompositionPath[];
+}
+/** Transformations that move, turn, scale or fade whole instances. */
+export declare const COMPOSITION_TRANSFORMATION_TYPES: readonly ["translate", "rotate", "scale", "opacity", "motion-path"];
+/** A path in stage coordinates, e.g. the track of a vehicle. */
+export interface CompositionPath {
+  /** Unique name, referenced by `path` of `motion-path`; same format as instance IDs. */
+  readonly name: string;
+  /** SVG path data, e.g. `M 100 500 L 1800 500`. */
+  readonly d: string;
+}
+/**
+ * Logical size of the stage. It is scaled proportionally into the container like the
+ * `viewBox` of an SVG; item placement uses these coordinates.
+ */
+export interface CompositionStage {
+  readonly width: number;
+  readonly height: number;
+}
+/**
+ * Version of a graphic or composition shown by an item; fixed until the author updates it. In
+ * the portal a graphic ID with version; in exports a key of the export's contents, e.g.
+ * `"pumpe-v3"`.
+ */
+export type CompositionSource = {
+  readonly graphicId: string;
+  readonly version: number;
+} | string;
+/** A graphic or composition placed on the stage. */
+export interface CompositionItem {
+  /** Instance ID, unique within the composition; see `INSTANCE_ID_PATTERN`. */
+  readonly id: string;
+  readonly source: CompositionSource;
+  /** Box in stage coordinates; the content is fitted into it, keeping its aspect ratio. */
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** Rotation in degrees around the center of the box, clockwise. */
+  readonly rotation: number;
+  /**
+   * Start values of variables of this instance, by their path relative to it (`title`, or
+   * `pump2.title` in a nested composition). They replace the defaults of the graphic for this
+   * instance only; values set later (controls, live data, `setValue`) change them as usual.
+   */
+  readonly values?: Readonly<Record<string, VariableValue>>;
+  /**
+   * Protected against changes in the editor: it cannot be selected, moved or deleted on the
+   * stage. Has no effect on how the composition is shown.
+   */
+  readonly locked?: boolean;
+}
+/**
+ * Format of instance IDs: a letter, then letters, digits and `_`. No dot: it separates the
+ * levels of a path such as `station1.pump2.speed`.
+ */
+export declare const INSTANCE_ID_PATTERN: RegExp;
+/** Separator of the levels in variable and element paths of compositions. */
+export declare const PATH_SEPARATOR = ".";
+interface CompositionParseResult {
+  readonly config: CompositionConfig;
+  readonly issues: readonly ConfigIssue[];
+}
+/**
+ * Validates a composition configuration (parsed JSON). Like graphic configurations, invalid
+ * items are dropped and reported as issues; a missing or invalid stage falls back to
+ * 1920 × 1080.
+ */
+export declare function parseCompositionConfig(input: unknown): CompositionParseResult;
 /** Maps linear progress `t` in [0, 1] to eased progress. */
 export type Easing = (t: number) => number;
 /** Curves match the former Snap.svg `mina` easings so existing graphics animate identically. */
@@ -377,7 +619,7 @@ export interface VariableModel {
   readonly config: VariableConfig;
   readonly name: string;
   readonly type: VariableType;
-  /** Ends of the domain (minimum and maximum, false and true); text has none. */
+  /** Ends of the domain (minimum and maximum, false and true); text and series have none. */
   readonly domainEnds: readonly VariableValue[];
 }
 export declare function createVariableModel(config: VariableConfig): VariableModel;
@@ -441,6 +683,135 @@ export declare class Scheduler extends Observable<SchedulerEvents> implements Ta
   get pending(): number;
   /** Executes all pending tasks synchronously instead of waiting for the next animation frame. */
   flush(): void;
+  destroy(): void;
+}
+/** Events of a variable; bubbled to the parent as `variable.<event>`. */
+export type VariableEvents = {
+  change: [variable: Variable, value: VariableValue | null, formattedValue: string];
+  destroy: [variable: Variable];
+};
+/** Runtime state of a configured variable: converts, clamps and formats values and notifies on change. */
+export declare class Variable extends Observable<VariableEvents> {
+  #private;
+  readonly model: VariableModel;
+  constructor(config: VariableConfig, parent?: EventSink);
+  get name(): string;
+  /** Current value; `null` if the last input could not be converted. */
+  get value(): VariableValue | null;
+  /** Display text of the current value. */
+  get formattedValue(): string;
+  /**
+   * Sets a new value. The input is converted to the variable type and clamped to the domain.
+   * `formattedValue` overrides the generated display text.
+   */
+  setValue(value: unknown, formattedValue?: string): void;
+  /** Restores the configured default value. */
+  reset(): void;
+  destroy(): void;
+}
+/** Ticks of a time axis, times in milliseconds since 1970. */
+export interface TimeScale {
+  readonly from: number;
+  readonly to: number;
+  readonly major: readonly {
+    readonly time: number;
+    readonly label: string;
+  }[];
+  readonly minor: readonly number[];
+}
+/** Wall clock time in `timeZone`, written as if it were UTC (milliseconds since 1970). */
+export declare function toWallClock(time: number, timeZone: string): number;
+/** Inverse of `toWallClock`; for wall clock times that occur twice the earlier offset wins. */
+export declare function fromWallClock(wall: number, timeZone: string): number;
+/**
+ * Nice time axis between `from` and `to`: the smallest step of the list above with at most
+ * `maxTicks` major ticks, aligned to the wall clock of `timeZone` (full hours, midnight, Mondays,
+ * first of the month). Labels follow the language of the page.
+ */
+export declare function timeScale(from: number, to: number, maxTicks: number, timeZone: string): TimeScale;
+/** Ticks and range of a value axis. */
+export interface ValueScale {
+  readonly min: number;
+  readonly max: number;
+  /** Values of the major ticks, ascending. */
+  readonly major: readonly number[];
+  /** Values of the minor ticks between the major ticks, ascending. */
+  readonly minor: readonly number[];
+  /** Decimal places of the labels. */
+  readonly decimals: number;
+}
+/** Ends that are not fixed come from the data; both are `undefined` without data. */
+export interface ValueScaleInput {
+  readonly dataMin: number | undefined;
+  readonly dataMax: number | undefined;
+  readonly minimum?: number | undefined;
+  readonly maximum?: number | undefined;
+  readonly maxTicks: number;
+}
+/**
+ * Nice value axis: the smallest step of 1, 2 or 5 × 10ⁿ with at most `maxTicks` major ticks.
+ * Free ends are rounded outwards to the step, fixed ends stay as configured.
+ */
+export declare function valueScale(input: ValueScaleInput): ValueScale;
+/** Position of `value` between the ends of the scale, 0 at `min` and 1 at `max`, clamped. */
+export declare function valueFraction(scale: Pick<ValueScale, 'min' | 'max'>, value: number): number;
+/** Label of a major tick in the language of the page. */
+export declare function formatTickValue(value: number, decimals: number): string;
+/** Events of a chart; bubbled to the parent as `chart.<event>`. */
+export type ChartEvents = {
+  render: [chart: Chart];
+  destroy: [chart: Chart];
+};
+/** Services and lookups a chart depends on. */
+export interface ChartContext {
+  readonly scheduler: TaskScheduler;
+  getVariable(name: string): Variable | undefined;
+  getNode(id: string): SVGGraphicsElement | null;
+  readonly events?: EventSink;
+}
+type Point$1 = readonly [x: number, y: number];
+/**
+ * Points of the series within [from, to] in plot coordinates (0..1 on both axes, y upwards),
+ * split at gaps. Segments crossing `from` or `to` are cut at the edge.
+ */
+export declare function seriesRuns(series: SeriesValue, from: number, to: number, value: (v: number) => number): Point$1[][];
+/**
+ * Value of the line at `t`: the point there or the straight line between its neighbours;
+ * `undefined` outside the data and in gaps.
+ */
+export declare function lineValueAt(series: SeriesValue, t: number): number | undefined;
+/**
+ * Whether a chart has the roles it needs to draw: a plot area and a line or an area. The format
+ * allows unfinished charts (e.g. while the editor assigns the roles); they leave the SVG as drawn.
+ */
+export declare function isChartComplete(config: ChartConfig): config is ChartConfig & {
+  readonly plot: string;
+};
+/**
+ * A chart drawn in the SVG, driven by a `series` variable (time axis) or an `xy` variable
+ * (numeric x axis):
+ * - Rewrites the geometry of the data line and the area below it
+ * - Builds the ticks of both axes from copies of the drawn templates
+ * - Moves the point marker to the current point
+ * - Hides the templates and placeholders while it runs
+ *
+ * Colors, fonts and other presentation stay as drawn. Renders on value changes (also of the
+ * point's variables) and when the application changes the time zone.
+ */
+export declare class Chart extends Observable<ChartEvents> {
+  #private;
+  readonly config: ChartConfig;
+  /** Throws if the variable or the plot area do not exist, or the chart is not complete. */
+  constructor(config: ChartConfig, context: ChartContext);
+  get name(): string;
+  /** Scale of the time axis of the last render; `undefined` without data and for xy charts. */
+  get timeScale(): TimeScale | undefined;
+  /** Scale of the x axis of the last render; `undefined` for series charts. */
+  get xScale(): ValueScale | undefined;
+  /** Scale of the value axis of the last render. */
+  get valueScale(): ValueScale | undefined;
+  /** Schedules a render in the next render phase. */
+  schedule(): void;
   destroy(): void;
 }
 /** Transform state of an element. */
@@ -540,30 +911,6 @@ export declare class RuntimeElement extends Observable<ElementEvents> {
   /** Removes all transforms, restores the original markup state in the next reset phase and removes listeners. */
   destroy(): void;
 }
-/** Events of a variable; bubbled to the parent as `variable.<event>`. */
-export type VariableEvents = {
-  change: [variable: Variable, value: VariableValue | null, formattedValue: string];
-  destroy: [variable: Variable];
-};
-/** Runtime state of a configured variable: converts, clamps and formats values and notifies on change. */
-export declare class Variable extends Observable<VariableEvents> {
-  #private;
-  readonly model: VariableModel;
-  constructor(config: VariableConfig, parent?: EventSink);
-  get name(): string;
-  /** Current value; `null` if the last input could not be converted. */
-  get value(): VariableValue | null;
-  /** Display text of the current value. */
-  get formattedValue(): string;
-  /**
-   * Sets a new value. The input is converted to the variable type and clamped to the domain.
-   * `formattedValue` overrides the generated display text.
-   */
-  setValue(value: unknown, formattedValue?: string): void;
-  /** Restores the configured default value. */
-  reset(): void;
-  destroy(): void;
-}
 /** Events of a transformation; bubbled to the parent as `transformation.<event>`. */
 export type TransformationEvents = {
   update: [transformation: Transformation];
@@ -617,6 +964,7 @@ export declare class Runtime {
   get config(): GraphicConfig;
   get variables(): ReadonlyMap<string, Variable>;
   get transformations(): readonly Transformation[];
+  get charts(): readonly Chart[];
   /** Replaces the current configuration; the previous one is destroyed and its DOM changes restored. */
   load(config: GraphicConfig): void;
   getVariable(name: string): Variable | undefined;
@@ -762,6 +1110,26 @@ export declare class Viewport implements ViewportState {
   /** Content coordinate at a position relative to the container's top-left corner (pixels). */
   toContent(offset: Point): Point;
 }
+/**
+ * What a view shows its visible area on: the SVG content layer of a graphic, or the stage of
+ * a composition.
+ */
+export interface ViewSurface {
+  /** Element whose size is the view size; receives the pointer input. */
+  readonly container: HTMLElement;
+  /** Inner size of the container in pixels. */
+  viewSize(): ViewSize;
+  /** Bounds of the content in content coordinates. */
+  contentBounds(): Box;
+  /** Shows `viewport`; called at most once per animation frame. */
+  show(viewport: Viewport): void;
+  /** Size of the container changed; e.g. to size a content layer. */
+  resized?(viewSize: ViewSize): void;
+  /** Subscribes to content changes, after which the view re-reads the bounds. */
+  onContentChange?(listener: () => void): () => void;
+}
+/** Surface of a graphic: the viewport becomes the `viewBox` of the content layer. */
+export declare function documentSurface(document: GraphicDocument): ViewSurface;
 /** Events of the view; bubbled to the parent as `view.<event>`. */
 export type ViewEvents = {
   zoomChange: [zoomLevel: number];
@@ -773,12 +1141,13 @@ export type ViewAnimation = boolean | {
   readonly easing?: Easing;
 };
 /**
- * Visible area of the graphic: zooming, panning and fitting the content into the container.
- * Viewport changes are written to the content layer's `viewBox` once per animation frame.
+ * Visible area of a graphic or composition: zooming, panning and fitting the content into the
+ * container. Viewport changes are shown on the surface (for graphics the content layer's
+ * `viewBox`) once per animation frame.
  */
 export declare class View extends Observable<ViewEvents> {
   #private;
-  constructor(document: GraphicDocument, parent?: EventSink);
+  constructor(target: GraphicDocument | ViewSurface, parent?: EventSink);
   get viewport(): Viewport;
   get zoomLevel(): number;
   /**
@@ -861,11 +1230,240 @@ export declare class Graphic extends Observable<GraphicEvents> {
 }
 /** Creates a graphic in `container`. */
 export declare function create(container: HTMLElement, settings?: Partial<Settings>): Graphic;
+/** 2D affine matrix like the one of SVG and canvas (`a b c d e f`). */
+interface EffectMatrix {
+  readonly a: number;
+  readonly b: number;
+  readonly c: number;
+  readonly d: number;
+  readonly e: number;
+  readonly f: number;
+}
+export declare const IDENTITY_MATRIX: EffectMatrix;
+export declare function isIdentity({ a, b, c, d, e, f }: EffectMatrix): boolean;
+/** What the variables of a composition do to one instance: a matrix and an opacity. */
+interface InstanceEffect {
+  /** Transformation in stage coordinates, applied after the placement of the box. */
+  readonly matrix: EffectMatrix;
+  readonly opacity: number;
+}
+/** Start values by variable path relative to an instance (see `CompositionItem.values`). */
+type StartValues = Readonly<Record<string, VariableValue>>;
+/** Content of a graphic or composition version, as delivered for a composition. */
+export type CompositionContent = {
+  readonly kind: 'graphic';
+  readonly svg: DocumentContent;
+  /** Graphic configuration (JSON text or parsed JSON). */
+  readonly config: unknown;
+  /** Image URLs by file name, see `Graphic.setAssetUrls`. */
+  readonly assetUrls?: Readonly<Record<string, string>>;
+  /** Root for relative image URLs, see `Graphic.setAssetRoot`. */
+  readonly assetRoot?: string;
+} | {
+  readonly kind: 'composition';
+  /** Composition configuration (JSON text or parsed JSON). */
+  readonly config: unknown;
+};
+/**
+ * Everything a composition shows: the root and the contents of all versions in its tree, each
+ * once, keyed by `sourceKey`. A version used by several items is delivered only once.
+ */
+export interface CompositionBundle {
+  readonly root: string;
+  readonly contents: Readonly<Record<string, CompositionContent>>;
+}
+/**
+ * Key of a version in `CompositionBundle.contents`: `<graphicId>@<version>` for portal
+ * sources, the key itself for export sources (`"pumpe-v3"`).
+ */
+export declare function sourceKey(source: CompositionSource): string;
+/** Format name in the manifest of an exported composition. */
+export declare const MANIFEST_FORMAT = "cuttleskin-composition";
+/**
+ * Manifest of an exported composition (`<name>.composition.json`): the root and every content
+ * of the tree once, with file paths relative to the manifest.
+ */
+export interface CompositionManifest {
+  readonly format: typeof MANIFEST_FORMAT;
+  readonly version: 1;
+  readonly root: string;
+  readonly contents: Readonly<Record<string, {
+    readonly kind: 'graphic';
+    readonly svg: string;
+    readonly config: string;
+    readonly assetRoot?: string;
+  } | {
+    readonly kind: 'composition';
+    readonly config: string;
+  }>>;
+}
+export interface CompositionOptions {
+  /** Levels of compositions including the root; deeper trees are refused. Default 5. */
+  readonly maxDepth?: number;
+  /** Graphics in the whole tree; larger trees are refused. Default 200. */
+  readonly maxInstances?: number;
+}
+/**
+ * Events of a composition. Element events of all instances arrive as `element.<event>` with the
+ * path of the element instead of its name (`pump1.button`, nested `station1.pump2.button`);
+ * variable changes as `variable.change` with the path of the variable.
+ */
+export type CompositionEvents = EventMap & {
+  ready: [];
+  error: [error: unknown];
+  'variable.change': [path: string, value: VariableValue, formattedValue: string];
+  /** The own variables of this composition changed what one of its instances looks like. */
+  'instance.effect': [id: string, effect: InstanceEffect];
+};
+/**
+ * A variable with its path in the composition: of an instance (`pump1.speed`, `instance` is
+ * the graphic) or of a composition itself (`position`, `instance` is that composition).
+ */
+export interface CompositionVariable {
+  readonly path: string;
+  readonly instance: Graphic | Composition;
+  readonly name: string;
+  /** Configuration as it is used; `defaultValue` is the start value where one is set. */
+  readonly config: VariableConfig;
+  /**
+   * Default of the variable in its own graphic or composition, before start values of the
+   * items above (`CompositionItem.values`) replaced it; e.g. to show what resetting gives.
+   */
+  readonly contentDefault: VariableValue | undefined;
+}
+/** Thrown when a composition cannot be built: missing content, cycle or exceeded limit. */
+export declare class CompositionError extends Error {
+  constructor(message: string);
+}
+/** Shared state while the tree of a composition is built. */
+interface BuildContext {
+  readonly bundle: CompositionBundle;
+  readonly maxDepth: number;
+  readonly maxInstances: number;
+  /** Graphics created so far in the whole tree. */
+  instances: number;
+  /** Issues of all configurations, with paths prefixed by the instance path. */
+  readonly issues: ConfigIssue[];
+}
+/**
+ * Graphics and other compositions placed on a stage of fixed logical size, which is scaled
+ * proportionally into the container. Every item is shown in its own shadow root, so that
+ * equal IDs, gradients and styles of different graphics do not interfere. Variables and
+ * events are addressed by path: the instance IDs from the root down, then the variable or
+ * element name (`station1.pump2.speed`).
+ */
+export declare class Composition extends Observable<CompositionEvents> {
+  #private;
+  readonly container: HTMLElement;
+  /**
+   * Visible area of the stage: zooming and panning like for a graphic, in stage coordinates.
+   * Events come as `view.zoomChange` and `view.viewportChange`.
+   */
+  readonly view: View;
+  /**
+   * Whether the stage is fitted into the container on every load and whenever the container is
+   * resized (default). Switch it off to keep a zoom level chosen by the user.
+   */
+  autoFit: boolean;
+  /** Replaces the content of `container`. `parent` is used for nested compositions. */
+  constructor(container: HTMLElement, options?: CompositionOptions, parent?: EventSink);
+  /** The loaded configuration of this composition (not of nested ones). */
+  get config(): CompositionConfig | null;
+  /**
+   * Shows the composition `bundle.root` with everything it contains. Invalid entries of the
+   * configurations are skipped and returned as issues, with the instance path in front.
+   * Throws a `CompositionError` (and emits `error`) for missing content, cycles and exceeded
+   * limits; then nothing is shown.
+   */
+  load(bundle: CompositionBundle): readonly ConfigIssue[];
+  /**
+   * Loads an exported composition: reads the manifest (`<name>.composition.json`), fetches all
+   * files it lists in parallel, relative to the manifest, and shows the root like `load`.
+   * Images of each graphic are resolved against its `assetRoot`, also relative to the manifest.
+   */
+  loadUrl(manifestUrl: string | URL): Promise<readonly ConfigIssue[]>;
+  /**
+   * Builds this composition from the content `key`. `ancestors` are the keys of the
+   * compositions above it (cycle check), `prefix` its path for issues, `startValues` those of
+   * its item in the parent. Internal: used by `load` and by the parent of a nested composition.
+   */
+  build(key: string, ancestors: readonly string[], context: BuildContext, prefix: string, startValues?: StartValues): void;
+  /**
+   * Scales the stage into the container, keeping its aspect ratio, and centers it;
+   * `padding` in stage units on each side. Without `padding`, the last one given is used
+   * (initially 0), also when fitting again on resizes.
+   */
+  fit(padding?: number): void;
+  /**
+   * Moves, resizes or rotates an instance of this composition without rebuilding anything,
+   * e.g. while it is dragged in an editor. The content is fitted into the new box. Returns
+   * `false` for an unknown instance.
+   */
+  place(id: string, box: Partial<Pick<CompositionItem, 'x' | 'y' | 'width' | 'height' | 'rotation'>>): boolean;
+  /** The graphic or nested composition of an instance of this composition. */
+  instance(id: string): Graphic | Composition | undefined;
+  /**
+   * Sets a variable by path: of the composition itself without a dot (`position`), of an
+   * instance with its ID in front (`pump1.speed`, nested `station1.pump2.speed`).
+   */
+  setValue(path: string, value: unknown, formattedValue?: string): void;
+  /** Value of a variable by path; `undefined` for unknown paths. */
+  getValue(path: string): ReturnType<Graphic['getValue']>;
+  /**
+   * All variables with their paths: first the composition's own, then those of the instances
+   * in drawing order.
+   */
+  variables(): CompositionVariable[];
+  /**
+   * What the composition's variables currently do to an instance, in stage units; no change
+   * without variables. Used e.g. when rastering.
+   */
+  effectOf(id: string): InstanceEffect;
+  /** Removes all instances; the stage stays empty until the next `load`. */
+  clear(): void;
+  destroy(): void;
+}
+/** Creates an empty composition in `container`; fill it with `load`. */
+export declare function createComposition(container: HTMLElement, options?: CompositionOptions): Composition;
+/** Options of the raster functions. */
+export interface RasterOptions {
+  /** Width of the image in pixels; the height follows from the aspect ratio of the content. */
+  readonly width: number;
+  /** Image type; browsers that cannot encode it return PNG (see the type of the blob). */
+  readonly type?: 'image/webp' | 'image/png' | 'image/jpeg';
+  /** Quality for WebP and JPEG, 0 to 1. Default 0.85. */
+  readonly quality?: number;
+  /** Fill behind the content, e.g. `#ffffff`; transparent by default (JPEG turns it black). */
+  readonly background?: string;
+}
+/**
+ * Bitmap of a graphic in its current state: every value the runtime has set (rotations,
+ * colors, texts) is visible. The declared bounds of the graphic are drawn at `options.width`
+ * pixels; images and `@font-face` fonts of the SVG are embedded first.
+ */
+export declare function rasterizeGraphic(graphic: Graphic, options: RasterOptions): Promise<Blob>;
+/**
+ * Bitmap of a composition in its current state, with the aspect ratio of its stage. Every
+ * graphic is rastered on its own and drawn at its place and rotation.
+ */
+export declare function rasterizeComposition(composition: Composition, options: RasterOptions): Promise<Blob>;
+/**
+ * Sets the time zone for all charts on the page whose configuration says `auto` (the default);
+ * charts with a fixed time zone keep it. Without an argument the charts use the time zone of the
+ * device again. Unknown names are ignored with a warning.
+ */
+export declare function setTimeZone(name?: string): void;
+/** Time zone set with `setTimeZone`; `undefined` if the application has set none. */
+export declare function getTimeZone(): string | undefined;
+/** Calls `listener` whenever `setTimeZone` changes the time zone; returns the unsubscribe function. */
+export declare function onTimeZoneChange(listener: () => void): () => void;
+/** Time zone a chart uses: its fixed one, else the one set by the application, else the device's. */
+export declare function resolveTimeZone(configured: string | undefined): string;
 /** Converts external input into the variable's type; `null` if it cannot be represented. */
 export declare function convertValue(value: unknown, type: VariableType): VariableValue | null;
 /** Clamps number values into the configured domain. */
 export declare function sanitizeValue(value: VariableValue | null, config: VariableConfig): VariableValue | null;
-/** Display text of a value; numbers are rounded to integers. */
+/** Display text of a value; numbers are rounded to integers, series give their last value. */
 export declare function formatValue(value: VariableValue | null): string;
 /** Value used when no `defaultValue` is configured. */
 export declare function domainDefault(config: VariableConfig): VariableValue;
@@ -904,4 +1502,4 @@ export declare function discreteUpdater<V>(apply: (value: V) => void): Updater<V
  * a new value during a running animation starts from the intermediate value reached so far.
  */
 export declare function transitionUpdater<V>(transition: TransitionConfig, interpolate: (from: V, to: V, t: number) => V, apply: (value: V) => void): Updater<V>;
-export type { ConfigIssue, IssueParams, ParseResult };
+export type { CompositionParseResult, ConfigIssue, EffectMatrix, InstanceEffect, IssueParams, ParseResult };

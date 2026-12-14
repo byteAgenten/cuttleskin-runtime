@@ -7,17 +7,17 @@ gauge, a clock, a status display or a map – in a web page and drives it with y
 the values of the variables; the runtime rotates, moves, scales, colors, fades and relabels the
 elements of the SVG, with smooth transitions where the graphic defines them.
 
-About 60 KB (20 KB compressed), no dependencies. Create, edit and export the graphics at
+About 80 KB (26 KB compressed), no dependencies. Create, edit and export the graphics at
 [cuttleskin.com](https://cuttleskin.com).
 
 ## Files
 
-| File                     | Use                                                     |
-| ------------------------ | ------------------------------------------------------- |
-| `dist/cuttleskin.min.js` | classic `<script>` tag; defines the global `cuttleskin` |
-| `dist/cuttleskin.mjs`    | ES module for bundlers and `<script type="module">`     |
-| `dist/cuttleskin.d.ts`   | TypeScript declarations                                 |
-| `example/`               | a speedometer whose needle follows a slider             |
+| File                     | Use                                                       |
+| ------------------------ | --------------------------------------------------------- |
+| `dist/cuttleskin.min.js` | classic `<script>` tag; defines the global `cuttleskin`   |
+| `dist/cuttleskin.mjs`    | ES module for bundlers and `<script type="module">`       |
+| `dist/cuttleskin.d.ts`   | TypeScript declarations                                   |
+| `example/`               | a speedometer whose needle follows a slider               |
 | `src/`, `config/`        | the source of the runtime and of the configuration format |
 
 Download them from the [latest release](https://github.com/byteAgenten/cuttleskin-runtime/releases/latest)
@@ -55,6 +55,33 @@ graphic.view.zoomToFit();
 
 Serve the page through a web server; pages opened from disk cannot fetch the files. To try the
 example: `npx serve .` in this folder, then open `/example/`.
+
+## Charts
+
+A chart is drawn completely in the SVG; its configuration only assigns roles (plot area, line,
+area, point, tick templates). The runtime redraws line, area and axes for your data without
+changing their look. Send the complete data each time:
+
+```js
+// Time series (variable type `series`): t as ISO 8601 or milliseconds, null is a gap
+graphic.setValue('temperature', {
+  from: '2026-12-14T00:00:00Z', // optional range of the time axis
+  to: '2026-12-15T00:00:00Z',
+  points: [
+    { t: '2026-12-14T00:00:00Z', v: 15.2 },
+    { t: '2026-12-14T01:00:00Z', v: 14.8 },
+  ],
+});
+
+// x/y curve (variable type `xy`), e.g. power over engine speed
+graphic.setValue('power', [
+  { x: 1000, v: 22 },
+  { x: 3500, v: 98 },
+]);
+
+// Time zone of all time axes on the page set to `auto` (default: the device's)
+cuttleskin.setTimeZone('Europe/Berlin');
+```
 
 ## Documentation
 
